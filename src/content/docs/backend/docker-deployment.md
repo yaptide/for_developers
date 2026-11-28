@@ -224,7 +224,7 @@ The PostgreSQL data is stored in a **named Docker volume** (`postgres_data`), an
 
 > To completely reset the database and the results: `docker compose down -v && docker compose up --build -d`
 
-`scripts/backup.sh` (see the backend's `README.md`) sends a `pg_dump` and a mirror of the bucket to a second S3
+`scripts/backup.sh` ([Backups](/for_developers/backend/result-storage/#backups)) sends a `pg_dump` and a mirror of the bucket to a second S3
 server, and restores them.
 
 ## Container Images on GHCR

@@ -125,7 +125,33 @@ they are the only record of those pages.
 
 ## Backups
 
-`scripts/backup.sh`, run nightly on the host, sends a `pg_dump` and a mirror of `simulations/` to a second S3 server,
-keeping objects removed or replaced in the bucket aside for 14 days; `scripts/backup.sh restore DATE` puts a dump and
-the missing pages back. Its settings and the restore procedure are in the backend's `README.md`. Keep a copy of
-`.env` elsewhere: a restored Garage needs the same keys.
+`scripts/backup.sh`, run on the host from the backend's repository directory, sends a `pg_dump` (custom format) and a
+mirror of the result pages to a second S3 server. It reads `.env`:
+
+| Variable | |
+|---|---|
+| `BACKUP_S3_ENDPOINT` | address of the backup S3 server, e.g. `https://s3.example.org` |
+| `BACKUP_S3_BUCKET` | bucket for the backups, created beforehand |
+| `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY` | keys allowed to list, read, write and delete in it |
+| `BACKUP_S3_REGION` | only if the server wants one |
+
+In the backup bucket: `postgres/daily/DATE.dump` (kept 14 days), `postgres/weekly/DATE.dump` (Sundays, kept 8 weeks),
+`results/` (the pages, mirrored at every run) and `replaced/DATE/` (pages removed or replaced in Garage since the run
+before, kept 14 days). It needs only Docker (rclone runs from the pinned `rclone/rclone` image). `.env` itself is not
+backed up: keep a copy elsewhere, a restored Garage needs the same keys. Nightly, e.g.:
+
+```
+30 2 * * * cd /path/to/yaptide && scripts/backup.sh >> /var/log/yaptide-backup.log 2>&1
+```
+
+Restore (also on a new server, after `docker compose up -d postgresql garage`):
+
+```
+docker compose stop nginx yaptide_flask yaptide_simulation_worker yaptide_helper_worker
+scripts/backup.sh restore 2026-10-17     # pg_restore of that dump, then the missing pages copied back into Garage
+docker compose up -d
+```
+
+The restore asks for the database name, and first saves the database it replaces to `postgres/before-restore/`
+(kept), to undo it with `pg_restore --clean`. The nightly run stops, before removing any backup, when the dump fails
+or when the bucket has less than half of the pages mirrored (a lost Garage).
