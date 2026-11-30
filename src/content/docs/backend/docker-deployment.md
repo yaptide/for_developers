@@ -23,7 +23,7 @@ services:
 
 | Service | Image | Port | Role |
 |---|---|---|---|
-| `garage` | `dxflrs/garage:v2.4.1` | 3900 (internal) | S3 object storage for result pages, bucket `yaptide-results`, persisted via named volumes |
+| `garage` | `dxflrs/garage:v2.6.0` | 3900 (internal) | S3 object storage for result pages, bucket `yaptide-results`, persisted via named volumes |
 | `redis` | `redis:8-alpine` | 6379 (internal) | Celery message broker and result backend |
 | `postgresql` | `postgres:16-alpine` | 5432 (internal) | Primary database, persisted via named volume |
 | `yaptide_flask` | `Dockerfile-flask` | 6000 (internal) | Flask API server under gunicorn, migrates the database on start |

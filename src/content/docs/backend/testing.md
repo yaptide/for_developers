@@ -148,7 +148,7 @@ cd yaptide
 AK=GK$(openssl rand -hex 12); SK=$(openssl rand -hex 32)
 docker run -d --rm --name yaptide-test-garage -p 3900:3900 -v "$PWD/garage.toml:/etc/garage.toml:ro" \
   -e GARAGE_RPC_SECRET=$(openssl rand -hex 32) -e GARAGE_DEFAULT_ACCESS_KEY=$AK -e GARAGE_DEFAULT_SECRET_KEY=$SK \
-  -e GARAGE_DEFAULT_BUCKET=yaptide-results-test dxflrs/garage:v2.4.1 /garage server --single-node --default-bucket
+  -e GARAGE_DEFAULT_BUCKET=yaptide-results-test dxflrs/garage:v2.6.0 /garage server --single-node --default-bucket
 RESULTS_S3_ENDPOINT=http://127.0.0.1:3900 RESULTS_S3_ACCESS_KEY=$AK RESULTS_S3_SECRET_KEY=$SK poetry run pytest
 docker stop yaptide-test-garage
 ```
