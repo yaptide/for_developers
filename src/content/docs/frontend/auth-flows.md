@@ -3,17 +3,44 @@ title: Auth Flows
 description: Authentication implementation in the YAPTIDE frontend.
 ---
 
-The frontend supports two authentication modes and a demo mode that bypasses auth entirely.
+The frontend supports two login methods (**local login** and **SSO login**) and a demo mode that bypasses authentication entirely.
 
 ## Mode Selection
 
 | Mode | Activated By | Backend Required |
 |---|---|---|
-| **Standard** (username/password) | Default | Yes |
-| **Keycloak SSO** (PLGrid) | `REACT_APP_ALT_AUTH=plg` | Yes + Keycloak |
+| **Local login** (username/password) | Default (requires `ENABLE_LOCAL_USERS=true` on the backend) | Yes |
+| **SSO login** (Keycloak / PLGrid) | `REACT_APP_KEYCLOAK_BASE_URL` (plus `_REALM` and `_CLIENT_ID`) | Yes + Keycloak |
 | **Demo** (no auth) | `REACT_APP_TARGET=demo` | No |
 
-## Standard Authentication
+### Configuration Cheat Sheet
+
+| Setup | Frontend (`ui/.env`) | Backend | Login screen |
+|---|---|---|---|
+| Local development | nothing | `ENABLE_LOCAL_USERS=true` | username/password form |
+| Production (PLGrid) | `REACT_APP_KEYCLOAK_BASE_URL`, `_REALM`, `_CLIENT_ID` | `KEYCLOAK_BASE_URL`, `KEYCLOAK_REALM`, `CERT_AUTH_URL`; `ENABLE_LOCAL_USERS` unset | "Connect with PLGrid" only |
+| Staging / debugging | same as production | same as production, plus `ENABLE_LOCAL_USERS=true` | PLGrid button plus "Log in with username and password" link |
+| Local Slurm + Keycloak | `REACT_APP_KEYCLOAK_BASE_URL=http://127.0.0.1:8080`, `_REALM=yaptide`, `_CLIENT_ID=yaptide-app` | `KEYCLOAK_BASE_URL=http://127.0.0.1:8080`, … | "Connect with PLGrid" |
+| Demo | `REACT_APP_TARGET=demo` | none | no login |
+
+## Login Screen Selection
+
+`ConfigService.tsx` derives `ssoEnabled` directly from `Boolean(process.env.REACT_APP_KEYCLOAK_BASE_URL)` (no separate on/off flag), while `AuthService.tsx` tracks `localLoginStatus: 'checking' | 'enabled' | 'disabled'` learned from `GET /`.
+
+Screen selection lives in a pure function, `chooseLoginScreen` (`src/WrapperApp/components/Login/chooseLoginScreen.ts`), which maps `{ sso, local }` and the user's selected method to one of four screens (`'sso' | 'local' | 'waitingForServer' | 'noLoginMethod'`):
+
+| SSO in build (`ssoEnabled`) | Backend local accounts (`localLoginStatus`) | Screen | Switch link / back arrow |
+|---|---|---|---|
+| `true` | `'checking'` | `SsoLoginPanel` (PLGrid button) | no |
+| `true` | `'disabled'` | `SsoLoginPanel` (PLGrid button) | no |
+| `true` | `'enabled'` | User's choice (SSO by default) | yes (`canChooseLoginMethod`) |
+| `false` | `'enabled'` | `LocalLoginPanel` (username/password form) | no |
+| `false` | `'checking'` | Loading indicator (`waitingForServer`) | — |
+| `false` | `'disabled'` | Configuration help message (`noLoginMethod`) | — |
+
+`LoginPanel.tsx` simply switches on the returned `LoginScreen` and uses `canChooseLoginMethod()` as the single source of truth for showing the `"Log in with username and password"` link and back arrow.
+
+## Local Login
 
 ### Login Flow
 
@@ -85,17 +112,17 @@ if (savedUser) {
 }
 ```
 
-## Keycloak SSO
+## SSO Login (Keycloak)
 
 ### Configuration
 
-`KeycloakAuthService.tsx` initializes the Keycloak JS SDK:
+Setting `REACT_APP_KEYCLOAK_BASE_URL` turns SSO on (`ssoEnabled = true`). Whenever it is set, `REACT_APP_KEYCLOAK_REALM` and `REACT_APP_KEYCLOAK_CLIENT_ID` are also required — `KeycloakAuthService.tsx` has no placeholder defaults and throws an error on incomplete configuration:
 
 ```typescript
 const keycloak = new Keycloak({
-  url: config.keycloakBaseUrl,     // REACT_APP_KEYCLOAK_BASE_URL
-  realm: config.keycloakRealm,     // REACT_APP_KEYCLOAK_REALM
-  clientId: config.keycloakClientId // REACT_APP_KEYCLOAK_CLIENT_ID
+  url: `${process.env.REACT_APP_KEYCLOAK_BASE_URL}/auth/`,
+  realm: process.env.REACT_APP_KEYCLOAK_REALM,
+  clientId: process.env.REACT_APP_KEYCLOAK_CLIENT_ID
 });
 ```
 
@@ -188,20 +215,26 @@ In demo mode:
 
 ## Server Reachability
 
-`AuthService.tsx` includes a **reachability poller** that periodically checks if the backend is accessible:
+`AuthService.tsx` includes a **reachability poller** that periodically queries `GET /` on the backend. In addition to checking reachability, that endpoint reports `local_users_enabled` (converted to `localUsersEnabled` by `snakeToCamelCase`), which updates `localLoginStatus`:
 
 ```typescript
-const checkServerReachable = async () => {
-  try {
-    await ky.get('auth/status', { credentials: 'include', timeout: 5000 });
-    setServerReachable(true);
-  } catch {
-    setServerReachable(false);
-  }
+const reachServer = () => {
+  if (demoMode) return Promise.resolve(setIsServerReachable(false));
+
+  return kyIntervalRef
+    .get('')
+    .json<ResponseRoot>()
+    .then((r) => {
+      // Older backends omit local_users_enabled and accept local accounts.
+      setLocalLoginStatus(r.localUsersEnabled === false ? 'disabled' : 'enabled');
+      return !!r.message;
+    })
+    .then((status) => setIsServerReachable(status))
+    .catch(() => setIsServerReachable(false));
 };
 ```
 
-If the server becomes unreachable, the UI shows a notification and disables simulation submission (remote simulations only — Geant4 Wasm continues to work).
+A failed request marks the server unreachable without changing `localLoginStatus` (so the local-login link never flashes while waiting for the first response on SSO-only deployments). When the server is unreachable, the UI shows a notification and disables remote simulation submission (Geant4 Wasm continues to work).
 
 ## The `authKy` Client
 

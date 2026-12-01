@@ -65,7 +65,7 @@ Each provider creates a React Context exposing a hook:
 
 | Tab | Component | Purpose |
 |---|---|---|
-| `login` | LoginPanel | Username/password or Keycloak SSO |
+| `login` | LoginPanel | Local or SSO login |
 | `editor` | EditorPanel | 3D scene editor (main working area) |
 | `examples` | ExamplesPanel | Load pre-built example simulations |
 | `simulations` | SimulationsPanel | View/manage submitted jobs |
