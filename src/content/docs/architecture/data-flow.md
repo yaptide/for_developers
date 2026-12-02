@@ -106,9 +106,9 @@ POST /jobs/batch
 Used for Geant4 simulations. Runs entirely in the browser — no backend required.
 
 1. The Pyodide converter generates `geometry.gdml` and `run.mac`.
-2. These files are passed to the **Geant4 Wasm Worker**.
-3. Geant4 executes the simulation in WebAssembly.
-4. Output files are parsed by `Geant4ResultsFileParser`.
+2. `Geant4LocalWorkerSimulationService` splits the total primary count across up to `MAX_LOCAL_GEANT4_WORKERS` (currently `3`) parallel **Geant4 Wasm Workers** and injects unique `/random/setSeeds` pairs into each worker's `run.mac` (`Geant4MacroHelpers.ts`).
+3. Each worker executes its portion of the simulation in an isolated WebAssembly instance and reports task progress independently.
+4. Once all workers finish, partial scorer output files are summed cell-by-cell (`mergeGeant4ResultFiles`) and parsed by `Geant4ResultsFileParser`.
 5. Results are rendered directly — no server round-trip.
 
 :::note
