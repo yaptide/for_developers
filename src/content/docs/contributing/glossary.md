@@ -58,11 +58,19 @@ Quick reference for domain-specific terms that appear across the codebase and do
 **Poetry**
 : Python dependency manager used by the backend and converter. Replaces pip + requirements.txt with `pyproject.toml` + `poetry.lock`.
 
+**Local login**
+: Username and password authentication verified against accounts stored in the YAPTIDE database (`YaptideUser` table). Disabled by default on the backend unless `ENABLE_LOCAL_USERS=true` is set.
+
+**SSO login**
+: Login through an external identity provider — currently PLGrid's Keycloak (`KeycloakUser` table). Enabled in the frontend whenever `REACT_APP_KEYCLOAK_BASE_URL` is configured.
+
+*Naming rule:* use **local** for accounts stored in the YAPTIDE database (`YaptideUser` = local account), **SSO** when code asks whether external login is available or was used (`KeycloakUser` = SSO account), **Keycloak** only in code and configuration that talk to Keycloak, and **PLGrid** in user-facing text and for PLGrid-specific checks.
+
 **Keycloak**
-: An open-source identity provider. YAPTIDE uses it for SSO authentication, especially for PLGrid HPC access.
+: The identity provider behind SSO login. Handles OIDC authentication, token signing, and session management.
 
 **PLGrid**
-: Polish national computing infrastructure. YAPTIDE can submit batch simulations to PLGrid clusters via Slurm.
+: Polish national computing infrastructure that runs YAPTIDE's production Keycloak instance and HPC clusters. YAPTIDE submits batch simulations to PLGrid clusters via Slurm, which requires the `PLG_YAPTIDE_ACCESS` token claim and SSH certificates fetched from PLGrid's cert-auth service (`CERT_AUTH_URL`).
 
 **Slurm**
 : A workload manager for HPC clusters. YAPTIDE generates Slurm job scripts for batch execution.

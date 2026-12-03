@@ -61,8 +61,10 @@ container is reached at its new address without reloading nginx.
 
 ```bash
 cd yaptide
-docker compose up --build -d
+ENABLE_LOCAL_USERS=true docker compose up --build -d
 ```
+
+> Local accounts are disabled by default. Include `ENABLE_LOCAL_USERS=true` (or set it in `yaptide/.env`) when developing with local username/password accounts; leave it unset on SSO-only deployments.
 
 The database is created or migrated when `yaptide_flask` starts. Wait for all services to be healthy:
 
@@ -143,11 +145,12 @@ Set these in a `.env` file in the `yaptide/` root or pass them via Docker:
 
 ### Authentication
 
-| Variable | Description |
-|---|---|
-| `KEYCLOAK_BASE_URL` | Keycloak server URL |
-| `KEYCLOAK_REALM` | Keycloak realm |
-| `CERT_AUTH_URL` | PLGrid cert-auth service URL |
+| Variable | Default | Description |
+|---|---|---|
+| `ENABLE_LOCAL_USERS` | `false` | Enable local username/password accounts (set `true` for local development; leave unset on SSO-only deployments) |
+| `KEYCLOAK_BASE_URL` | — | Keycloak server URL |
+| `KEYCLOAK_REALM` | — | Keycloak realm |
+| `CERT_AUTH_URL` | — | PLGrid cert-auth service URL |
 
 ### Simulator Storage (S3)
 

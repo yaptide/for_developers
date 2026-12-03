@@ -43,14 +43,14 @@ ClusterModel ──< BatchSimulationModel
 | `username` | String | Unique username |
 | `auth_provider` | String | `"yaptide"` or `"keycloak"` (discriminator) |
 
-**`YaptideUser`** — native auth users.
+**`YaptideUser`** — local accounts (username/password).
 
 | Column | Type | Description |
 |---|---|---|
 | `id` | Integer (FK → User) | |
 | `password_hash` | String | Werkzeug PBKDF2 hash |
 
-**`KeycloakUser`** — Keycloak/PLGrid users.
+**`KeycloakUser`** — SSO accounts (Keycloak/PLGrid).
 
 | Column | Type | Description |
 |---|---|---|

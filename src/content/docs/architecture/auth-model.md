@@ -3,18 +3,20 @@ title: Authentication Model
 description: How authentication and authorization work across the YAPTIDE system.
 ---
 
-YAPTIDE supports two authentication methods: **native Yaptide auth** (username/password) and **Keycloak SSO** (PLGrid federation). Both issue JWT tokens stored in httpOnly cookies.
+YAPTIDE supports two login methods: **local login** (username/password stored in the YAPTIDE database) and **SSO login** (Keycloak / PLGrid federation). Both issue JWT tokens stored in httpOnly cookies.
 
 ## Authentication Methods
 
 | Method | When Used | Users |
 |---|---|---|
-| **Yaptide Native** | Development, standalone deployments | Any registered user |
-| **Keycloak SSO** | Production, PLGrid-integrated deployments | PLGrid-federated users |
+| **Local login** | Development, standalone deployments (`ENABLE_LOCAL_USERS=true`) | Accounts in `YaptideUser` |
+| **SSO login** | Production, PLGrid-integrated deployments | PLGrid-federated users (`KeycloakUser`) |
 
-## Native Authentication Flow
+## Local Login Flow
 
 Simple username/password registration and login. Passwords are hashed with Werkzeug's security module.
+
+Local accounts are **disabled by default** on the backend. Set `ENABLE_LOCAL_USERS=true` to allow local registration, login, and token usage (for example in local development); leave it unset on SSO-only deployments. The backend advertises this setting via `local_users_enabled` in `GET /` so the UI knows whether to offer local login.
 
 ```
 ┌──────────┐                           ┌─────────┐
@@ -60,7 +62,7 @@ Simple username/password registration and login. Passwords are hashed with Werkz
 
 The UI auto-refreshes the access token at **1/3 of its lifetime** (approximately every 3 minutes) by hitting `GET /auth/refresh`.
 
-## Keycloak SSO Flow
+## SSO Login Flow (Keycloak)
 
 Used for PLGrid-integrated deployments. The UI manages the Keycloak session, then exchanges the Keycloak token with the backend for a local JWT.
 
@@ -107,16 +109,17 @@ The UI uses `keycloak-js` SDK with these settings:
 | Silent SSO check | Enabled (`silentCheckSsoRedirectUri`) |
 | Token refresh | Auto-refresh when <5 min remaining |
 
-Required environment variables:
+Required frontend environment variables (setting `REACT_APP_KEYCLOAK_BASE_URL` turns SSO on; `_REALM` and `_CLIENT_ID` are required whenever it is set):
 
 ```bash
 REACT_APP_KEYCLOAK_BASE_URL=https://keycloak.example.com
 REACT_APP_KEYCLOAK_REALM=yaptide
 REACT_APP_KEYCLOAK_CLIENT_ID=my-client
-REACT_APP_ALT_AUTH=plg
 ```
 
 ### PLGrid Service Verification
+
+Although the UI uses the generic term **SSO** for external login, HPC batch jobs are currently PLGrid-specific: with a different Keycloak instance users could log in, but batch jobs would not work without PLGrid's `PLG_YAPTIDE_ACCESS` claim and SSH certificate service (`CERT_AUTH_URL`).
 
 When a Keycloak token arrives, the backend checks the `PLG_YAPTIDE_ACCESS` claim in the token. This ensures the user has been granted access to the YAPTIDE service in the PLGrid infrastructure.
 
@@ -157,9 +160,9 @@ The user model uses **SQLAlchemy polymorphic inheritance** on the `auth_provider
 
 ```
 UserModel (base)
-├── YaptideUserModel (auth_provider="yaptide")
+├── YaptideUserModel (auth_provider="yaptide")  # local account
 │   └── password_hash
-└── KeycloakUserModel (auth_provider="keycloak")
+└── KeycloakUserModel (auth_provider="keycloak") # SSO account
     ├── cert (SSH certificate)
     └── private_key (SSH private key)
 ```
