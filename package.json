@@ -12,7 +12,7 @@
   "dependencies": {
     "@astrojs/markdown-remark": "^7.3.10",
     "@astrojs/react": "^7.1.5",
-    "@astrojs/sitemap": "3.7.4",
+    "@astrojs/sitemap": "3.7.6",
     "@astrojs/starlight": "^0.42.8",
     "@pasqal-io/starlight-client-mermaid": "^0.1.0",
     "@types/react": "^19.3.0",
@@ -24,7 +24,7 @@
     "swagger-ui-react": "^5.32.5"
   },
   "overrides": {
-    "@astrojs/sitemap": "3.7.4",
+    "@astrojs/sitemap": "3.7.6",
     "@pasqal-io/starlight-client-mermaid": {
       "@astrojs/markdown-remark": "$@astrojs/markdown-remark"
     }
