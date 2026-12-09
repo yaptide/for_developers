@@ -21,8 +21,8 @@ Two authentication modes:
 
 | Mode | Login Endpoint | Token Source |
 |---|---|---|
-| **Native** | `POST /auth/login` | Backend-issued JWT |
-| **Keycloak SSO** | `POST /auth/keycloak` | Keycloak JWT exchanged for backend JWT |
+| **Local login** | `POST /auth/login` | Backend-issued JWT |
+| **SSO login** | `POST /auth/keycloak` | Keycloak JWT exchanged for backend JWT |
 
 Protected endpoints return `401 Unauthorized` if no valid token is present.
 

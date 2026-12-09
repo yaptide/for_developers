@@ -26,7 +26,7 @@ yaptide/
 │   ├── application.py          # Flask app factory
 │   ├── routes/
 │   │   ├── main_routes.py      # Route registration
-│   │   ├── auth_routes.py      # Native auth (register/login/refresh)
+│   │   ├── auth_routes.py      # Local login (register/login/refresh)
 │   │   ├── keycloak_routes.py  # Keycloak SSO auth
 │   │   ├── simulation_routes.py # Jobs (direct + batch)
 │   │   ├── result_routes.py    # Results, estimators, logfiles

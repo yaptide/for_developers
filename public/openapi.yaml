@@ -10,15 +10,15 @@ paths:
     get:
       security:
         - basicAuth: [ ]
-      summary: Allows to check if server is alive
-      description: Allows to check if server is alive. If server is down it won't respond to this request
+      summary: Check server reachability and login capabilities
+      description: Checks if the server is alive and advertises whether local username/password accounts are enabled (`ENABLE_LOCAL_USERS`). If the server is down it won't respond to this request.
       responses:
         '200':
           description: Successful operation
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BasicResponse'
+                $ref: '#/components/schemas/RootResponse'
 
 # Authorisation Routes
   /auth/register:
@@ -1189,6 +1189,15 @@ components:
         message:
           type: string
           description: body message
+    RootResponse:
+      type: object
+      properties:
+        message:
+          type: string
+          description: body message
+        local_users_enabled:
+          type: boolean
+          description: whether the backend accepts local username/password accounts (controlled by ENABLE_LOCAL_USERS)
     KeycloakRequest:
       type: object
       properties:
