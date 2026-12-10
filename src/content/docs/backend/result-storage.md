@@ -105,6 +105,30 @@ Things to know:
 - **Rollback:** remove the `yaptide_flask` block from the override and run `docker compose up -d --no-deps
   yaptide_flask`; pages stored meanwhile stay only in the external bucket.
 
+### Cyfronet Object Storage
+
+PLGrid users can keep the pages in [Cyfronet's object storage](https://guide.s3p.cloud.cyfronet.pl/quickstart_en.html)
+(Ceph), tested with the settings above:
+
+| | |
+|---|---|
+| Endpoint | `https://s3p.cloud.cyfronet.pl` (DC-Podole, where new allocations go) |
+| Region | `us-east-1` |
+| Keys | generated at [storage-panel.cloud.cyfronet.pl](https://storage-panel.cloud.cyfronet.pl), *Credentials*, per group and data center |
+| Bucket name | names are global: prefix it with the group, e.g. `plggxyz-yaptide` |
+
+Plan for these before relying on it:
+
+- **Grant.** The group needs an active PLGrid grant with resources in the "ACK Cyfronet Object Storage" service.
+  When the allocation ends, writes stop at once (Flask can no longer store results) and the data is deleted 30 days
+  later, unless a follow-up grant starts in time.
+- **Keys belong to a person.** A key is tied to one user in one group (`plgs3p-<group>-<user>`), and access ends with
+  that user's affiliation or group membership. Every member of the group has the same access to all of the group's
+  buckets.
+- **Object counts.** Cyfronet recommends at most 50 000 objects per bucket and advises against creating many objects
+  under 1 MB (5 million objects per group). Each page is 2 objects per revision, most of them small (a simulation with
+  a few estimators is tens of objects), so agree the expected volume with the administrators for a busy deployment.
+
 ## Storage Layout
 
 ```
