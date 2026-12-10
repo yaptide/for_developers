@@ -90,7 +90,7 @@ Batch submissions require Keycloak authentication (PLGrid credentials).
 
 ## Local Simulation Service (Geant4 Wasm)
 
-`services/Geant4LocalWorkerSimulationService.ts` runs Geant4 simulations entirely in the browser.
+`services/Geant4LocalWorkerSimulationService.ts` runs Geant4 simulations entirely in the browser across a pool of parallel Web Workers.
 
 ### Execution Flow
 
@@ -102,36 +102,30 @@ Batch submissions require Keycloak authentication (PLGrid credentials).
    → geometry.gdml + run.mac
       │
       ▼
-3. Geant4 Wasm Worker
-   → Executes simulation
-   → Produces output files
+3. Macro Partitioning (Geant4MacroHelpers.ts)
+   → Determines worker count (min(cores - 1, MAX_LOCAL_GEANT4_WORKERS))
+   → Splits /run/beamOn primaries across K workers
+   → Injects unique /random/setSeeds per worker
       │
       ▼
-4. Geant4ResultsFileParser
-   → Parses output into estimators/pages
+4. Geant4 Wasm Workers (1..K in parallel)
+   → Each worker executes its portion in isolated Wasm memory
+   → Produces partial scorer output files
       │
       ▼
-5. UI renders results (JSRoot)
+5. Merge & Parse (Geant4MacroHelpers.ts → Geant4ResultsFileParser)
+   → Sums total(value), total(val^2), entry across all workers
+   → Normalizes by total primaries into estimators/pages
+      │
+      ▼
+6. UI renders results (JSRoot) and terminates workers
 ```
 
 No server communication occurs. This path works in **demo mode**.
 
 ### Progress Tracking
 
-The Geant4 Wasm worker reports progress via `postMessage`:
-
-```typescript
-// In the Wasm worker
-self.postMessage({
-  type: 'progress',
-  data: {
-    simulatedPrimaries: 5000,
-    requestedPrimaries: 10000
-  }
-});
-```
-
-The service updates the UI's progress bars using the same interface as the remote service.
+Each Geant4 Wasm worker reports its simulated primaries via `postMessage`. `Geant4LocalWorkerSimulationService` exposes one entry per worker in `jobTasksStatus` (`{ requestedPrimaries, simulatedPrimaries }`) and derives the overall `jobState` across the worker pool (`getJobCombinedState`). The UI aggregates these entries via `taskTotals()`, rendering progress bars identically to multi-task remote jobs.
 
 ## Result Format
 
