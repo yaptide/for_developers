@@ -31,6 +31,79 @@ A bucket is required: Flask does not start without these settings (`docker-compo
 
 On a deployment, Garage creates the bucket and the key on its first start from `RESULTS_S3_ACCESS_KEY`,
 `RESULTS_S3_SECRET_KEY` and `GARAGE_RPC_SECRET`, see [Docker Deployment](/for_developers/backend/docker-deployment/#result-storage).
+Another S3 server can hold the pages instead, see [External S3](#external-s3).
+
+## External S3
+
+Any S3-compatible server can hold the pages instead of Garage, e.g. Cyfronet's
+`https://s3p.cloud.cyfronet.pl`. No code changes: Flask gets other `RESULTS_S3_*` values and the bucket gets a CORS
+rule. Flask then writes the pages straight to that server, and the browser fetches them from it with links signed for
+its address. Nginx's `/yaptide-results/` route and Garage are no longer used for pages.
+
+1. **Keys and bucket.** Get an access key pair for the server (on Cyfronet: the S3 portal, *Credentials*, team and
+   data center; generating a new pair for the same team and data center invalidates the previous one). Create an
+   empty bucket, e.g. with Python in the `yaptide_flask` container
+   (`docker exec -it -e AK=... -e SK=... yaptide_flask python`):
+
+   ```python
+   import os, boto3
+   s3 = boto3.client("s3", endpoint_url="https://s3p.cloud.cyfronet.pl", region_name="us-east-1",
+                     aws_access_key_id=os.environ["AK"], aws_secret_access_key=os.environ["SK"])
+   s3.create_bucket(Bucket="my-yaptide-results")
+   ```
+
+2. **CORS.** The browser now reads the bucket from another origin, so the bucket must allow the UI's origin (the
+   address the UI is served from, not the backend's). The UI needs the CORS headers also on `404`, which it gets for
+   a page without values (no `c/0`); S3 servers that apply CORS rules add them to errors as well (Ceph RGW, as on
+   Cyfronet, does).
+
+   ```python
+   s3.put_bucket_cors(Bucket="my-yaptide-results", CORSConfiguration={"CORSRules": [{
+       "AllowedOrigins": ["https://yaptide.example.org"],
+       "AllowedMethods": ["GET", "HEAD"],
+       "AllowedHeaders": ["*"],
+       "ExposeHeaders": ["Content-Length", "Content-Encoding"],
+       "MaxAgeSeconds": 86400,
+   }]})
+   ```
+
+3. **Flask's settings.** Put the keys into `.env` under their own names and override the `yaptide_flask` service's
+   environment in `docker-compose.override.yml`. Keep the `RESULTS_S3_*` lines of `.env`: the `garage` service still
+   reads them, and compose does not start without them.
+
+   ```yaml
+   services:
+     yaptide_flask:
+       environment:
+         - RESULTS_S3_BUCKET=my-yaptide-results
+         - RESULTS_S3_ENDPOINT=https://s3p.cloud.cyfronet.pl
+         - RESULTS_S3_PUBLIC_ENDPOINT=https://s3p.cloud.cyfronet.pl
+         - RESULTS_S3_REGION=us-east-1
+         - RESULTS_S3_ACCESS_KEY=${EXT_S3_ACCESS_KEY}
+         - RESULTS_S3_SECRET_KEY=${EXT_S3_SECRET_KEY}
+   ```
+
+   `RESULTS_S3_PUBLIC_ENDPOINT` must be set: without it the links are signed for `BACKEND_EXTERNAL_URL`, i.e. for
+   nginx and Garage. `RESULTS_S3_REGION` is the region the server expects in signatures (`us-east-1` for Ceph RGW).
+   Check with `docker compose config` that only `yaptide_flask` got the new values.
+
+4. **Restart Flask** only: `docker compose up -d --no-deps yaptide_flask`.
+
+To check the bucket before the switch, run `put_page_files`, `get_page_files`, `stored_matches` and
+`page_file_urls` of `yaptide.persistence.result_storage` in the container with these settings passed by `-e`, then
+`curl -H "Origin: <UI origin>"` the signed links: `zarr.json` answers `200`, a missing `c/0` answers `404`, both with
+`Access-Control-Allow-Origin`.
+
+Things to know:
+
+- **Pages already stored stay in Garage.** The database points at their keys, but Flask now signs links to the new
+  server, which answers `404` (`NoSuchKey`) for them: older simulations are listed but show no results. Copy their
+  objects over (same keys, e.g. with rclone) to keep them, or start with an empty bucket for new simulations only.
+- **`scripts/backup.sh` backs up Garage**, not the external bucket: it reaches the results bucket inside the
+  `yaptide_garage` container's network. Back the external bucket up on the server's side.
+- **Garage keeps running**, unused, and needs its keys in `.env`.
+- **Rollback:** remove the `yaptide_flask` block from the override and run `docker compose up -d --no-deps
+  yaptide_flask`; pages stored meanwhile stay only in the external bucket.
 
 ## Storage Layout
 
