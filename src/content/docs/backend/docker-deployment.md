@@ -69,6 +69,9 @@ starting. Garage publishes no port. Flask reaches it inside the compose network 
 browser reaches it through nginx at `/yaptide-results/` (GET only) with links that Flask signs for
 `BACKEND_EXTERNAL_URL`. That variable must therefore be the address the browser reaches nginx at.
 
+To keep the pages on another S3 server (e.g. Cyfronet's) instead, override Flask's `RESULTS_S3_*` settings, see
+[External S3](/for_developers/backend/result-storage/#external-s3).
+
 ### Exposed Ports
 
 | Port | Protocol | Service |
@@ -176,7 +179,7 @@ Set these in a `.env` file in the `yaptide/` root or pass them via Docker:
 | `RESULTS_S3_BUCKET` | `yaptide-results` | Set by `docker-compose.yml` |
 | `RESULTS_S3_ENDPOINT` | `http://garage:3900` | Set by `docker-compose.yml`; where Flask writes the pages |
 | `RESULTS_S3_PUBLIC_ENDPOINT` | `BACKEND_EXTERNAL_URL` | Optional: another address for the browser's signed links |
-| `RESULTS_S3_REGION` | `garage` | Optional: the region of another S3 server |
+| `RESULTS_S3_REGION` | `garage` | Optional: the region of another S3 server, see [External S3](/for_developers/backend/result-storage/#external-s3) |
 
 Flask does not start without the bucket settings.
 
