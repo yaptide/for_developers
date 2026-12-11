@@ -74,8 +74,9 @@ POST /jobs/direct
    - Spawns the simulator binary as a subprocess
    - Monitors progress via a background thread reading stdout/logfiles
    - POSTs status updates to `POST /tasks` (primaries completed, estimated time)
-4. When all N tasks complete, a **merge task** (`get_job_results`) runs:
-   - Averages estimator results across all tasks
+4. When all N tasks complete, a **merge task** (`merge_results`) runs:
+   - Reads the tasks' result files one at a time and averages them
+     ([Results Merging](/for_developers/backend/results-merging/))
    - POSTs them to `POST /results`, which writes each page to the results bucket as a Zarr array and records it in
      the database (`EstimatorModel` → `PageModel` → `PageObjectModel`)
 5. Job state transitions: `PENDING → RUNNING → MERGING_QUEUED → MERGING_RUNNING → COMPLETED`
