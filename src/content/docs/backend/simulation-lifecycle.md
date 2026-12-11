@@ -51,7 +51,7 @@ POST /jobs/direct
   → Create N CeleryTaskModel rows (state: PENDING)
   → Convert editor JSON → simulator input files
   → Dispatch Celery chord:
-      group(run_single_simulation × N) | get_job_results
+      group(run_single_simulation × N) | set_merging_queued_state | merge_results
 ```
 
 ### Task Execution
@@ -72,18 +72,18 @@ Each `run_single_simulation` task:
      "estimated_time": 42
    }
    ```
-7. On completion, returns the output files (estimator data)
+7. On completion, leaves the result files in its directory and returns the directory's path
 
 ### Merge Step
 
-When all N tasks complete, the `get_job_results` **callback task** runs:
+When all N tasks complete, the `merge_results` **callback task** runs:
 
-1. Collects estimator data from all N tasks
-2. **Averages** the results (weighted by primaries per task)
-3. Compresses and stores: `EstimatorModel` → `PageModel`
-4. Updates job state to `COMPLETED`
+1. Reads the tasks' result files one at a time and **averages** them (weighted by primaries per task)
+2. Removes the tasks' directories
+3. Sends the merged estimators to `POST /results`, which stores them and updates the job state to `COMPLETED`
 
-If any task fails, the merge is skipped and the job state is set to `FAILED`.
+A task without result files is left out of the merge. If no task has any, or a result file cannot be read, the job
+state is set to `FAILED`. See [Results Merging](/for_developers/backend/results-merging/).
 
 ### Cancellation
 
