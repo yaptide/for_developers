@@ -27,8 +27,10 @@ removes the ones nobody wrote to for a week.
 
 ## Reading the files
 
-Every file is read with `pymchelper`'s `fromfile` (pymchelper 2.10.0), whatever the simulator. The simulators name the
-files themselves; SHIELD-HIT12A always with a lowercase `.bdo`, the only name `pymchelper` reads as SHIELD-HIT12A's.
+Every file is read with `pymchelper`'s `fromfile` (pymchelper 2.10.0), whatever the simulator. SHIELD-HIT12A names its
+result files as `detect.dat` says, so an uploaded `detect.dat` can make it write `*.BDO`. The task renames those to
+`*.bdo`, the only name `pymchelper` reads as SHIELD-HIT12A's. Compressed results (`*.bdz`) cannot be read by
+`pymchelper`: they are named in the simulation worker's log and not merged.
 Each file read is checked, for every format: it has pages, every page holds a value for every bin its estimator
 declares, and it has as many pages as the estimator's first file.
 
