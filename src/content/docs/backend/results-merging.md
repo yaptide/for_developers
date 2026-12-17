@@ -25,19 +25,30 @@ The tasks and the merge have to see the same file system: run one simulation wor
 A directory whose merge never ran (the simulation was cancelled, or the worker killed) stays behind. Each starting task
 removes the ones nobody wrote to for a week.
 
+## Reading the files
+
+Every file is read with `pymchelper`'s `fromfile` (pymchelper 2.10.0), whatever the simulator. The simulators name the
+files themselves; SHIELD-HIT12A always with a lowercase `.bdo`, the only name `pymchelper` reads as SHIELD-HIT12A's.
+Each file read is checked, for every format: it has pages, every page holds a value for every bin its estimator
+declares, and it has as many pages as the estimator's first file.
+
+Phase-space pages (SHIELD-HIT12A's MCPL scoring) hold particles rather than values of bins. yaptide can neither show nor
+download them, so they are left out, and an estimator of only such pages gives no results.
+
 ## How values are merged
 
-Estimators are merged one after another, by name. How a page is merged depends on its normalisation:
+Estimators are merged one after another, by name. Each page goes through the `pymchelper` aggregator for its
+normalisation, as `pymchelper`'s own merge (`fromfilelist`) picks them:
 
 | Page | Merged value |
 |---|---|
-| Averaged (e.g. dose, fluence, LET; all FLUKA pages) | Mean over the tasks, weighted by their primaries |
+| Averaged (e.g. dose, fluence, LET; all FLUKA pages) | Mean over the tasks, weighted by their primaries (`WeightedStatsAggregator`) |
 | Sum (e.g. COUNT) | Sum over the tasks |
-| Concatenation (phase space) | The tasks' lists joined |
+| Concatenation | The tasks' lists joined |
 | No aggregation (e.g. material, density) | The first task's values |
 
-The values are those of `pymchelper`'s own merge. The variance it also computes is left out, as the pages do not hold
-it.
+The values are those of `pymchelper`'s own merge. For averaged pages the aggregator also computes the variance between
+the tasks; the pages hold only the merged values for now, and the variance is not stored yet.
 
 ## Failures
 
@@ -45,7 +56,7 @@ it.
 |---|---|
 | A task left no result files | It is left out; the weights count only the tasks merged |
 | Every task left no result files | The simulation fails |
-| A result file is cut short or gone (`ResultFileError`), or a task's directory is missing | The simulation fails; no results of only some tasks are stored |
+| A result file is cut short, gone or has other than the bins it declares (`ResultFileError`), or a task's directory is missing | The simulation fails; no results of only some tasks are stored |
 
 The merge ends by marking the simulation `FAILED`, so it does not stay in `MERGING_RUNNING`. The reason is in the
 simulation worker's log.
