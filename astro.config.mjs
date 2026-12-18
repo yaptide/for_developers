@@ -122,6 +122,7 @@ export default defineConfig({
             { label: "API Reference", slug: "backend/api-reference" },
             { label: "Database", slug: "backend/database" },
             { label: "Result Storage", slug: "backend/result-storage" },
+            { label: "Results Merging", slug: "backend/results-merging" },
             {
               label: "Simulation Lifecycle",
               slug: "backend/simulation-lifecycle",
