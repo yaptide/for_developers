@@ -6,14 +6,14 @@ description: Run the YAPTIDE backend locally with Keycloak authentication for SL
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
 This guide covers a full local setup with Keycloak authentication — required for SLURM job submission.
-It builds on the [Celery worker setup](/for_developers/local-setup/local-celery/) and adds Keycloak for both the backend and frontend.
+It builds on the [full stack setup](/for_developers/local-setup/local-celery/) and adds Keycloak for both the backend and frontend.
 
 ## When to use this setup
 
 | Scenario                               | Recommended setup                                                       |
 | -------------------------------------- | ----------------------------------------------------------------------- |
 | Frontend / Geant4 in-browser only      | [Local Frontend Demo](/for_developers/local-setup/local-frontend-demo/) |
-| Full stack with SHIELD-HIT12A or FLUKA | [Local Celery](/for_developers/local-setup/local-celery/)               |
+| Full stack with SHIELD-HIT12A or FLUKA | [Local Full Stack](/for_developers/local-setup/local-celery/)               |
 | Full stack with SLURM cluster          | **This page**                                                           |
 
 
@@ -23,7 +23,7 @@ You need **three terminals** for the backend, plus one for the frontend:
 
 | Terminal | What runs                |
 | -------- | ------------------------ |
-| 1        | Celery simulation worker |
+| 1        | Ray engine (optional, direct simulations) |
 | 2        | Celery helper worker     |
 | 3        | Flask API                |
 | 4        | Frontend dev server      |
@@ -110,7 +110,7 @@ The free demo binary is sufficient for development and testing. The full license
 
 ### 3. Start Redis and the results bucket
 
-Redis is the message broker between Flask and the Celery workers.
+Redis is the message broker between Flask and the Celery helper worker, which submits the HPC jobs.
 The simplest approach is a Docker container:
 
 ```bash
@@ -164,36 +164,15 @@ CA_ALLOW_INSECURE_TOKENS=true
 SLURM_CPU_WORKER_COUNT=2
 ```
 
-### 5. Start the Celery simulation worker
+### 5. Start the Ray engine (optional)
 
-This worker picks up simulation jobs from the queue and runs the simulator. It needs access to the simulator binaries (the `bin` directory from step 2).
-
-<Tabs syncKey="os">
-<TabItem label="Linux">
-
-```bash
-PATH=$PATH:bin BACKEND_INTERNAL_URL=http://127.0.0.1:5000 BACKEND_EXTERNAL_URL=http://host.docker.internal:5000 CELERY_BROKER_URL=redis://127.0.0.1:6379/0 CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/0 poetry run celery --app yaptide.celery.simulation_worker worker --events -P eventlet --hostname yaptide-simulation-worker --queues simulations --loglevel=warning
-```
-
-</TabItem>
-<TabItem label="Windows (PowerShell)">
-
-```powershell
-$Env:PATH += ";" + (Join-Path -Path (Get-Location) -ChildPath "bin"); $env:BACKEND_INTERNAL_URL="http://127.0.0.1:5000"; $env:BACKEND_EXTERNAL_URL="http://host.docker.internal:5000"; $env:CELERY_BROKER_URL="redis://127.0.0.1:6379/0"; $env:CELERY_RESULT_BACKEND="redis://127.0.0.1:6379/0"; poetry run celery --app yaptide.celery.simulation_worker worker --events -P eventlet --hostname yaptide-simulation-worker --queues simulations --loglevel=warning
-```
-
-</TabItem>
-</Tabs>
-
-**Why these variables?**
-
-- `PATH` — so the worker can find the SHIELD-HIT12A binary in `bin/`
-- `BACKEND_INTERNAL_URL` — the worker reports progress back to Flask at this address
-- `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` — connect to Redis for task dispatch and result storage
+HPC jobs do not need the engine; it runs only direct simulations. To run those too, start Ray and the engine as in
+[Local Setup — Full Stack, step 4](/for_developers/local-setup/local-celery/#4-start-ray-and-the-engine), with the
+same `FLASK_SQLALCHEMY_DATABASE_URI` as Flask below.
 
 ### 6. Start the Celery helper worker
 
-The helper worker handles post-processing tasks (collecting results, cleanup). Open a second backend terminal and go to the `yaptide/` directory. Run:
+The helper worker submits the batch jobs to the cluster over SSH. Open a second backend terminal and go to the `yaptide/` directory. Run:
 
 <Tabs syncKey="os">
 <TabItem label="Linux">

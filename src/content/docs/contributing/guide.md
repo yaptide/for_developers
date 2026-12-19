@@ -9,7 +9,7 @@ YAPTIDE is spread across multiple repositories. This guide covers the shared wor
 
 | Repository | Description |
 |---|---|
-| [`yaptide`](https://github.com/yaptide/yaptide) | Backend — Flask API, Celery workers, database |
+| [`yaptide`](https://github.com/yaptide/yaptide) | Backend — Flask API, Ray engine, database |
 | [`ui`](https://github.com/yaptide/ui) | Frontend — React editor, Three.js viewport |
 | [`converter`](https://github.com/yaptide/converter) | Python converter — JSON to simulator input |
 

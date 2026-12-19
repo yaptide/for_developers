@@ -76,12 +76,12 @@ ClusterModel ──< BatchSimulationModel
 | `end_time` | DateTime | Job completion time |
 | `update_key_hash` | String | Hashed JWT for worker auth |
 
-**`CelerySimulation`** — direct (Celery) simulations.
+**`CelerySimulation`** — direct simulations (run by the engine; the name is from the Celery worker it replaced).
 
 | Column | Type | Description |
 |---|---|---|
 | `id` | Integer (FK → Simulation) | |
-| `merge_id` | String | Celery task ID for the merge step |
+| `merge_id` | String | Celery task ID of the merge step; not set by the engine |
 
 **`BatchSimulation`** — batch (Slurm) simulations.
 
@@ -109,12 +109,12 @@ ClusterModel ──< BatchSimulationModel
 | `start_time` | DateTime | |
 | `end_time` | DateTime | |
 
-**`CeleryTask`** — Celery-specific task data.
+**`CeleryTask`** — task data of direct simulations.
 
 | Column | Type | Description |
 |---|---|---|
 | `id` | Integer (FK → Task) | |
-| `celery_id` | String | Celery task UUID |
+| `celery_id` | String | Celery task UUID; empty for tasks run by the engine |
 
 **`BatchTask`** — batch-specific task data (minimal, inherits from Task).
 

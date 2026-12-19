@@ -3,7 +3,9 @@ title: Backend Testing
 description: Test structure, fixtures, and how to write tests for the YAPTIDE backend.
 ---
 
-The backend uses **pytest** with an in-memory SQLite database and an in-memory Celery broker. No external services are required to run tests, except the migration tests, which need PostgreSQL.
+The backend uses **pytest** with SQLite databases, an in-process S3 mock and, for the engine and integration tests,
+a **local Ray cluster** started by the tests themselves. No external services are required to run tests, except the
+migration tests, which need PostgreSQL.
 
 ## Running Tests
 
@@ -42,9 +44,13 @@ python_functions = test_*
 ```
 
 Key differences from production:
-- **Database**: in-memory SQLite (no PostgreSQL required)
-- **Celery broker**: `memory://` (no Redis required)
-- **Celery backend**: `cache+memory://` (no Redis required)
+- **Database**: in-memory SQLite (no PostgreSQL required); the engine and integration tests use a SQLite file, which
+  the Ray workers open too
+- **Simulations**: run by the real engine on a local Ray cluster (`ray.init(num_cpus=2)`) instead of the worker
+  container; the fake simulator in `tests/res/fake_shieldhit` (and `yaptide/fake/rfluka`) stands in for the real
+  binaries where a test does not need them
+- **Celery** (still used by Flask for HPC submits): `memory://` broker and `cache+memory://` backend from
+  `pytest.ini` (no Redis required)
 - **Results bucket**: an in-process S3 mock (moto) started for the test session, bucket `yaptide-results-test`; or a
   real S3 server, see [Results Bucket](#results-bucket)
 
@@ -113,18 +119,35 @@ These fixtures load JSON from `tests/res/` resource files.
 | `test_result_format.py` | The Zarr page writer and reader without zstandard (gzip) and uncompressed |
 | `test_result_pages_admin.py` | `db_manage` copy, clear and move of pages stored before the bucket (SQLite, or PostgreSQL with `TEST_DATABASE_URI`) |
 
+### Engine Tests
+
+`tests/test_engine.py` runs the engine against a local Ray cluster (module fixture `cluster`) and a SQLite file
+shared with the Ray workers, which also write to the tests' results bucket. Simulations are stored through the Flask
+test client as in production and the tests drive the engine's sweeps and events directly. They cover running and
+storing a simulation, cancel, failing input, the task time limit, recovery after a restart, FLUKA through the mock
+simulator, and the storage cleanup and orphan sweep. The fake simulator is a POSIX script, so these tests are skipped
+on Windows.
+
+Related unit tests: `test_job_status.py` (job state from task totals, direct and HPC), `test_final_states.py`
+(final states are not overwritten, SQLite and PostgreSQL), `test_database_schema.py` (schema preparation at start),
+`test_results_merger.py` (the merger, including the engine's merge from stored task archives and damaged archives).
+
 ### Integration Tests
 
-Located in `tests/integration/`:
+Located in `tests/integration/`. The `direct_engine` fixture starts a local Ray cluster and runs the engine's sweep in
+a background thread for the duration of a test, so `POST /jobs/direct` is picked up as in production:
 
 | File | What it Tests |
 |---|---|
-| `test_run_simulation.py` | Full simulation lifecycle: submit → run → merge → retrieve results |
-| `test_cancel_simulation.py` | Simulation cancellation flow |
-| `test_user_management.py` | User registration, login, session management |
-| `test_celery_tasks.py` | Celery task dispatch and completion |
-| `test_simulation_deletion.py` | Simulation and result cleanup |
-| `test_environment.py` | Environment variable handling |
+| `test_run_simulation.py` | Full simulation lifecycle with SHIELD-HIT12A: submit → run on Ray → merge → retrieve results |
+| `test_run_crashing_simulation.py` | A simulation whose simulator crashes ends `FAILED` |
+| `test_list_simulations.py` | Listing a user's simulations |
+| `test_delete_simulation.py` | Simulation and result cleanup |
+| `test_users.py` | User registration, login, session management |
+| `test_env_manipulation.py` | Environment variable handling |
+
+The SHIELD-HIT12A tests need the binary: the `shieldhit_binary_installed` fixture downloads it into `bin/` (from S3
+with the `S3_*` settings, otherwise the demo version) unless it is already there.
 
 ### Migration Tests
 

@@ -14,13 +14,19 @@ Quick reference for domain-specific terms that appear across the codebase and do
 : A converter class that translates project JSON into a specific simulator's input format. Each engine has its own parser (e.g., `ShieldhitParser`, `FlukaParser`).
 
 **Direct Execution**
-: Running simulations on the backend server itself, using Celery workers. Faster for small jobs.
+: Running simulations on the backend server itself, by the engine on Ray in the simulation worker container. Faster for small jobs.
 
 **Batch Execution**
 : Submitting simulations to an HPC cluster (e.g., PLGrid/Prometheus) via SSH and Slurm. For large-scale computations.
 
-**Celery Worker**
-: A background process that executes simulation tasks. YAPTIDE uses two types: **simulation workers** (run the simulator binary) and **helper workers** (poll batch job status).
+**Engine**
+: The long-lived process in the simulation worker container that runs direct simulations: it sweeps the database for pending and cancelled simulations, runs each task as a Ray task, saves progress, merges the results and stores the pages. See [Engine](/for_developers/backend/engine/).
+
+**Ray**
+: The distributed execution framework the engine runs on; the simulation worker starts a single-node Ray cluster next to the engine.
+
+**Helper Worker**
+: The Celery worker that submits batch jobs to HPC clusters over SSH (Redis is its broker).
 
 ## Frontend Terms
 

@@ -3,11 +3,11 @@ title: Jobs Endpoints
 description: Simulation submission, monitoring, and cancellation API.
 ---
 
-YAPTIDE supports two execution backends: **direct** (Celery workers on the server) and **batch** (SLURM on HPC clusters). Both share the same request format.
+YAPTIDE supports two execution backends: **direct** (the engine on Ray, on the server) and **batch** (SLURM on HPC clusters). Both share the same request format.
 
 ## Submit Direct Job
 
-Run a simulation using local Celery workers.
+Run a simulation on the server. Flask stores it as `PENDING` and returns; the engine in the simulation worker starts it within half a second.
 
 ```http
 POST /jobs/direct
@@ -96,7 +96,7 @@ Cookie: access_token=<jwt>
 }
 ```
 
-Revokes all pending Celery tasks and terminates running ones.
+Sets the simulation to `CANCELED`; the engine stops its running tasks and simulators at its next sweep (within half a second).
 
 ---
 
@@ -197,7 +197,7 @@ Cookie: access_token=<jwt>
 
 ## Internal: Update Job State
 
-**Worker-facing only.** Called by Celery workers and batch helpers to report status changes.
+**Worker-facing only.** Called by the HPC side (helper worker, cluster scripts) to report status changes; direct simulations are updated by the engine in the database.
 
 ```http
 POST /jobs

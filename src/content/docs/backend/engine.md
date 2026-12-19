@@ -1,0 +1,142 @@
+---
+title: Engine
+description: How the engine in the simulation worker runs direct simulations on Ray.
+---
+
+Direct simulations are run by the **engine**: one long-lived Python process in the `yaptide_simulation_worker`
+container, next to a single-node **Ray** cluster. Flask only stores a simulation in the database; the engine starts
+it, runs its tasks on Ray, saves their progress, merges their results, writes the result pages to the results bucket
+and stops it when it is cancelled. Flask and the engine never call each other: the database is the only thing they
+share, together with the bucket.
+
+| Code | Role |
+|---|---|
+| `yaptide/engine/engine.py` | The engine: its loop, the Ray tasks and actors, recovery |
+| `yaptide/engine/simulation.py` | What a task and the merge run: the simulator, the task archive, `merge_and_store`, `PageWriter` |
+| `yaptide/engine/pymc.py`, `yaptide/engine/progress/` | Simulator commands, the subprocess and its process group, progress monitors |
+| `yaptide/routes/direct_routes.py` | `POST /jobs/direct` stores the simulation `PENDING`, `DELETE` sets it `CANCELED` |
+| `run_simulation_worker.sh` | Starts Ray, then the engine |
+
+```
+Flask ── POST /jobs/direct ──▶ PostgreSQL ◀── sweeps (0.5 s), progress, states, estimators ──┐
+                                                                                            │
+simulation_worker container                                                                 │
+┌───────────────────────────────────────────────────────────────────────────────────────────┴─┐
+│ Engine (main process)                                                                       │
+│   │ submits                      ▲ events: task/merge finished, task state changed          │
+│   ▼                              │                                                          │
+│ Ray: run_task × N (1 CPU each) ──┴── progress ──▶ ProgressInbox (actor)                     │
+│   │                                                                                         │
+│   │ result archive                                                                          │
+│   ▼                                                                                         │
+│ bucket: work/<sim>/task_<n>.tar.zst ──▶ merge_task (0 CPU) ──▶ bucket: pages (Zarr)         │
+│                                                                                             │
+│ StorageCleaner (actor): removes work/ objects of deleted simulations                        │
+└─────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+## The Loop
+
+The engine handles one thing at a time from a single queue. Ray puts an event into it when a task or merge finishes
+and when a task reports a new state; besides those, the loop runs timed steps:
+
+| Every | Step | What it does |
+|---|---|---|
+| 0.5 s | **Sweep** | Stops simulations cancelled or deleted in the database, starts `PENDING` ones, takes finished task results |
+| 1 s (while something runs) | **Save progress** | Writes the task updates waiting in the `ProgressInbox` to the task rows in one bulk update |
+| on a new task state | **Save progress** | The same at once (at most twice a second), so e.g. `RUNNING` shows without waiting |
+| 1 min | **Overdue check** | Cancels tasks `RUNNING` for longer than 10 h; they end as `FAILED` |
+| 1 h | **Orphan sweep** | Has the `StorageCleaner` remove `work/` objects of simulations no longer in the database |
+
+A failing step (e.g. the database is down) is logged and repeated by the next sweep. When the engine keeps failing for
+a minute it exits; the container then stops and Docker restarts it (`restart: unless-stopped`), which brings the
+engine back through [recovery](#recovery-on-start).
+
+## A Simulation's Path
+
+1. **Start.** The sweep finds the simulation `PENDING`. The engine puts its input files into Ray's object store once
+   and submits one `run_task` per task row (`num_cpus=1`, no retries). Ray runs as many at once as the cluster has
+   CPUs (`RAY_NUM_CPUS`, by default `MAX_CORES`); the rest wait in Ray's queue.
+2. **Tasks.** A task runs the simulator in `yaptide_task_<simulation>_<task>` under the temporary directory, in a
+   process group of its own, and hands progress to the `ProgressInbox` actor. That actor keeps only the latest update
+   of each task until the engine takes them. The task states move the simulation's state (`RUNNING` once a task runs).
+3. **Task result.** When the simulator has written result files, the task packs them into one zstd compressed tar
+   archive, puts it in the results bucket under `work/<simulation>/task_<task>.tar.zst`, removes its directory and
+   returns its final state. A task without result files returns its logfiles instead and ends `FAILED`.
+4. **Merge.** Once every task has ended, the engine stores the logfiles of the failed ones and, if at least one task
+   stored results, submits one `merge_task` (`num_cpus=0`, so it does not wait behind other simulations' tasks; no
+   retries) and sets the state to `MERGING_QUEUED`. The merge (`merge_and_store`) sets `MERGING_RUNNING`, fetches and
+   unpacks the archives four at a time, merges the result files one at a time
+   ([Results Merging](/for_developers/backend/results-merging/)) and hands each merged page to `PageWriter`, which
+   writes it to the bucket as a Zarr array at once. It then records the estimators and pages in the database and sets
+   `COMPLETED`.
+5. **Cleanup.** The engine removes `work/<simulation>/`.
+
+If no task stored results, or the merge fails, the simulation is marked `FAILED` and its unfinished tasks with it; a
+merge removes the pages it already wrote. A simulation cancelled while its merge runs keeps `CANCELED` and gets no
+results.
+
+## Cancel and Delete
+
+`DELETE /jobs/direct` only sets the simulation (row-locked, so a final state reached meanwhile is kept) and its
+unfinished tasks to `CANCELED`. The next sweep sees the state, or that the simulation is gone from the database, and:
+
+- cancels the simulation's Ray tasks (not forced: a forced cancel would kill the Ray worker process, which may already
+  hold a task of another simulation). The cancel interrupts the task's wait for its simulator, which then kills the
+  simulator's whole process group (`os.killpg`), including processes it started itself (e.g. FLUKA's);
+- removes the working directories and the task archives under `work/<simulation>/`.
+
+## Recovery on Start
+
+The tasks run in the same container as the engine, so they do not survive a restart. On start the engine:
+
+1. Sets the bucket's lifecycle rule: objects under `work/` expire after 2 days, as a backstop to its own removals.
+2. Removes working directories nobody wrote to for a week (`run_simulation_worker.sh` already removed those of the
+   previous run).
+3. Marks every direct simulation still `RUNNING`, `MERGING_QUEUED` or `MERGING_RUNNING` as `FAILED`, with its
+   unfinished tasks, and removes its task archives.
+
+The first sweep then starts every `PENDING` simulation, including those submitted while the worker was down.
+
+## Storage Cleanup
+
+What tasks store under `work/` is removed by the engine when a simulation completes, fails or is stopped. Two backstops
+catch what is left (a crash, a failed removal, a simulation deleted while its tasks were storing):
+
+- The **`StorageCleaner`** actor removes the `work/` objects of simulations no longer in the database, one simulation
+  at a time, so the engine does not wait for it. The engine hands it those found by the hourly orphan sweep. It only
+  considers ids below the newest simulation's and checks the database again before removing anything, so an engine
+  given an empty database, or one restored from an older backup, does not empty the bucket.
+- The bucket's **lifecycle rule** expires everything under `work/` after 2 days.
+
+Result pages (`simulations/<id>/…`) are never touched by either; they go with the simulation
+([Result Storage](/for_developers/backend/result-storage/)).
+
+## Configuration
+
+Set in `docker-compose.yml` (see [Docker Deployment](/for_developers/backend/docker-deployment/#simulation-worker)):
+
+| Variable | Description |
+|---|---|
+| `FLASK_SQLALCHEMY_DATABASE_URI` | The database Flask uses; the engine and the merges read and write it directly |
+| `RESULTS_S3_BUCKET`, `RESULTS_S3_ENDPOINT`, `RESULTS_S3_ACCESS_KEY`, `RESULTS_S3_SECRET_KEY` | The results bucket, the same as Flask's: task archives and pages |
+| `RAY_NUM_CPUS` | Tasks run at once; empty means `MAX_CORES`, at least 1 |
+| `MAX_CORES` | CPU limit of the container |
+| `RAY_AUTH_MODE` | `token`: Ray's ports are reachable from the other containers of the project, so Ray requires a token |
+| `RAY_AUTH_TOKEN` | Optional, in `.env`: a fixed token; without it one is generated at start |
+| `LOG_LEVEL_ROOT` | Log level of the engine (default `INFO`) |
+
+`run_simulation_worker.sh` starts the Ray head node with a 768 MB object store (in `/dev/shm`, hence
+`shm_size: 1gb`), no dashboard and no usage statistics. An idle Ray worker process costs CPU, so after 5 minutes
+without tasks all but one are stopped (`RAY_num_workers_soft_limit`, `RAY_idle_worker_killing_time_threshold_ms`;
+`.env` may override them). The container's health check asks Ray's GCS (`ray health-check`) and checks that the raylet
+runs.
+
+Fixed in `engine.py`: the sweep interval (0.5 s), progress saving (1 s), the task time limit (10 h, checked every
+minute), the orphan sweep (1 h) and the time the engine keeps failing before it exits (1 min). In `simulation.py`: the
+archive's zstd level (3), the merge's unpack threads (4) and the most result files per archive (10,000).
+
+## Tests
+
+`tests/test_engine.py` runs the engine on a local Ray cluster, and the integration tests run it in a background thread.
+See [Testing](/for_developers/backend/testing/#engine-tests).

@@ -17,7 +17,7 @@ YAPTIDE has three execution modes. You don't need the full stack for every one.
 | Mode                | What you can do                                            | What you need                          |
 | ------------------- | ---------------------------------------------------------- | -------------------------------------- |
 | **Demo**            | Edit geometry, generate input files, run Geant4 in-browser | Just a browser                         |
-| **Celery (direct)** | Submit SHIELD-HIT12A / FLUKA jobs to local workers         | Docker stack or local backend + Redis  |
+| **Direct (Ray engine)** | Submit SHIELD-HIT12A / FLUKA jobs to the backend server  | Docker stack or local backend + Ray    |
 | **Batch (SLURM)**   | Submit to HPC clusters (e.g. PLGrid Ares)                  | Full stack + Keycloak + cluster access |
 
 ## Setup
@@ -36,7 +36,7 @@ Before you begin, choose your setup method:
     Quick start with no backend needed. Set up via [Local](/for_developers/local-setup/local-frontend-demo/) or [Docker](/for_developers/docker-setup/docker-frontend-demo/).
   </Card>
   <Card title="Full Stack" icon="laptop">
-    Backend services and Celery workers included. Set up via [Local](/for_developers/local-setup/local-celery/) or [Docker](/for_developers/docker-setup/docker-celery/).
+    Backend services and the Ray engine included. Set up via [Local](/for_developers/local-setup/local-celery/) or [Docker](/for_developers/docker-setup/docker-celery/).
   </Card>
   <Card title="HPC / Slurm" icon="rocket">
     Full stack with SLURM cluster integration. Set up via [Local](/for_developers/local-setup/local-slurm/) or [Docker](/for_developers/docker-setup/docker-slurm/).
@@ -47,6 +47,6 @@ Before you begin, choose your setup method:
 
 <CardGrid>
   <LinkCard title="System Overview" href="/for_developers/architecture/overview/" description="Understand the main architectural components and how they work together." />
-  <LinkCard title="Backend Overview" href="/for_developers/backend/overview/" description="API contracts, Celery workers, and persistence model." />
+  <LinkCard title="Backend Overview" href="/for_developers/backend/overview/" description="API contracts, the Ray engine, and persistence model." />
   <LinkCard title="Frontend Overview" href="/for_developers/frontend/overview/" description="3D editor, Pyodide converter, and Wasm runtime." />
 </CardGrid>
