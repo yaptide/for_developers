@@ -59,7 +59,7 @@ The `yaptide_simulation_worker` container starts `run_simulation_worker.sh`, whi
 1. Downloads the simulator binaries into the `simulators` volume (see
    [Simulator Management](/for_developers/backend/simulator-management/)).
 2. Removes working directories and Ray logs left by the previous run.
-3. Starts a Ray head node in the background with `RAY_NUM_CPUS` CPUs (default `MAX_CORES`, at least 1), a 768 MB
+3. Starts a Ray head node in the background with `RAY_NUM_CPUS` CPUs (default `MAX_CORES`, at least 1), a 512 MB
    object store, no dashboard and token authentication.
 4. Runs the engine in the foreground. When the engine stops, the container stops and is restarted
    (`restart: unless-stopped`).

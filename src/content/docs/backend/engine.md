@@ -126,10 +126,12 @@ Set in `docker-compose.yml` (see [Docker Deployment](/for_developers/backend/doc
 | `RAY_AUTH_TOKEN` | Optional, in `.env`: a fixed token; without it one is generated at start |
 | `LOG_LEVEL_ROOT` | Log level of the engine (default `INFO`) |
 
-`run_simulation_worker.sh` starts the Ray head node with a 768 MB object store (in `/dev/shm`, hence
-`shm_size: 1gb`), no dashboard and no usage statistics. An idle Ray worker process costs CPU, so after 5 minutes
+`run_simulation_worker.sh` starts the Ray head node with a 512 MB object store (in `/dev/shm`, hence
+`shm_size: 1gb`; it holds only each simulation's input), no dashboard and no usage statistics. An idle Ray worker process costs CPU, so after 5 minutes
 without tasks all but one are stopped (`RAY_num_workers_soft_limit`, `RAY_idle_worker_killing_time_threshold_ms`;
-`.env` may override them). The container's health check asks Ray's GCS (`ray health-check`) and checks that the raylet
+`.env` may override them). Ray's own logs rotate at 50 MB per file with 2 backups (`RAY_ROTATION_MAX_BYTES`,
+`RAY_ROTATION_BACKUP_COUNT`); Ray's default, 512 MB with 5, would let its periodic state dumps grow for weeks. The
+container's health check asks Ray's GCS (`ray health-check`) and checks that the raylet
 runs.
 
 Fixed in `engine.py`: the sweep interval (0.5 s), progress saving (1 s), the task time limit (10 h, checked every
