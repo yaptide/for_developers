@@ -153,19 +153,46 @@ origin (once, after the first start):
 poetry run python -c "import boto3; boto3.client('s3', endpoint_url='http://127.0.0.1:3900', region_name='garage', aws_access_key_id='GK0123456789abcdef01234567', aws_secret_access_key='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef').put_bucket_cors(Bucket='yaptide-results', CORSConfiguration={'CORSRules': [{'AllowedOrigins': ['http://localhost:3000', 'http://127.0.0.1:3000'], 'AllowedMethods': ['GET'], 'AllowedHeaders': ['*'], 'ExposeHeaders': ['Content-Length', 'Content-Encoding']}]})"
 ```
 
-### 4. Start Ray and the engine
+### 4. Prepare the database
+
+Flask, the engine and the user commands expect the tables to exist; neither Flask nor the engine creates them. Create
+them once, from the `yaptide/` directory, with the same database and bucket settings Flask uses (the app does not start
+without the bucket settings):
+
+<Tabs syncKey="os">
+<TabItem label="Linux">
+
+```bash
+RESULTS_S3_BUCKET=yaptide-results RESULTS_S3_ENDPOINT=http://127.0.0.1:3900 RESULTS_S3_ACCESS_KEY=GK0123456789abcdef01234567 RESULTS_S3_SECRET_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef FLASK_SQLALCHEMY_DATABASE_URI="sqlite:///db.sqlite" poetry run flask --app yaptide.application prepare-db
+```
+
+</TabItem>
+<TabItem label="Windows (PowerShell)">
+
+```powershell
+$env:RESULTS_S3_BUCKET="yaptide-results"; $env:RESULTS_S3_ENDPOINT="http://127.0.0.1:3900"; $env:RESULTS_S3_ACCESS_KEY="GK0123456789abcdef01234567"; $env:RESULTS_S3_SECRET_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; $env:FLASK_SQLALCHEMY_DATABASE_URI="sqlite:///db.sqlite"; poetry run flask --app yaptide.application prepare-db
+```
+
+</TabItem>
+</Tabs>
+
+Flask keeps a relative SQLite path in its `instance/` folder, so this creates `instance/db.sqlite`. Run it again after
+pulling changes that add migrations: it applies the ones the database lacks.
+
+### 5. Start Ray and the engine
 
 The engine runs direct simulations: it finds `PENDING` simulations in the database Flask writes to, runs their tasks
 on a local Ray cluster and writes the result pages to the bucket. It needs the simulator binaries (the `bin` directory
 from step 2) on the `PATH`, the same database as Flask and the bucket settings.
 
 Start a single-node Ray cluster (4 CPUs here: at most 4 tasks run at once), then the engine, from the `yaptide/`
-directory. Start the engine once Flask (step 6) has created the database: on missing tables it keeps failing and
-gives up after a minute.
+directory, once the database is prepared (step 4): on missing tables the engine keeps failing and gives up after a
+minute.
 
 ```bash
 export PATH=$PATH:$PWD/bin PYTHONPATH=$PWD FLASK_SQLALCHEMY_DATABASE_URI="sqlite:///db.sqlite" RESULTS_S3_BUCKET=yaptide-results RESULTS_S3_ENDPOINT=http://127.0.0.1:3900 RESULTS_S3_ACCESS_KEY=GK0123456789abcdef01234567 RESULTS_S3_SECRET_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-poetry run ray start --head --num-cpus=4 --include-dashboard=false --disable-usage-stats
+poetry run ray get-auth-token --generate
+poetry run ray start --head --port=6380 --num-cpus=4 --include-dashboard=false --disable-usage-stats
 poetry run python -c "from yaptide.engine.engine import main; main()"
 ```
 
@@ -174,13 +201,21 @@ poetry run python -c "from yaptide.engine.engine import main; main()"
 - `PATH` — so the tasks find the SHIELD-HIT12A binary in `bin/`; the Ray workers inherit the environment `ray start`
   ran with
 - `PYTHONPATH` — the Ray workers import `yaptide` from the checkout
-- `FLASK_SQLALCHEMY_DATABASE_URI` — the same database as Flask (step 6); the engine reads and writes it directly
+- `FLASK_SQLALCHEMY_DATABASE_URI` — the same database as Flask (step 7); the engine reads and writes it directly
 - `RESULTS_S3_*` — the bucket from step 3: tasks store their result archives under `work/`, the merge writes the pages
+
+**Why these `ray` options?**
+
+- `get-auth-token --generate` — Ray requires a token by default; this one is saved to `~/.ray/auth_token`, where
+  `ray start` and the engine find it. Run it once per machine.
+- `--port=6380` — Ray's head listens on 6379 by default, which the Redis container from step 3 already uses. The
+  engine connects with `ray.init(address="auto")`, which finds the local cluster on any port. (The Docker deployment
+  keeps 6379, as Ray and Redis run in separate containers there.)
 
 Stop the engine with Ctrl+C and Ray with `poetry run ray stop`. Simulations running when the engine stops are marked
 `FAILED` on its next start. See [Engine](/for_developers/backend/engine/).
 
-### 5. Start the Celery helper worker (optional, HPC)
+### 6. Start the Celery helper worker (optional, HPC)
 
 The helper worker submits batch jobs to HPC clusters; direct simulations do not need it. Open a second backend terminal and go to the `yaptide/` directory. Run:
 
@@ -201,7 +236,7 @@ $env:FLASK_SQLALCHEMY_DATABASE_URI="sqlite:///db.sqlite"; $env:BACKEND_INTERNAL_
 </TabItem>
 </Tabs>
 
-### 6. Start the Flask API
+### 7. Start the Flask API
 
 Open a third backend terminal and go to the `yaptide/` directory. Run:
 
@@ -228,13 +263,13 @@ the browser links signed for `RESULTS_S3_PUBLIC_ENDPOINT`; it does not start wit
 
 **Why `FLASK_USE_CORS=True`?** During development, the frontend runs on `localhost:3000` and the backend on `localhost:5000`. Without CORS enabled, the browser blocks cross-origin requests.
 
-This creates `db.sqlite` inside `./instance/` (default [Flask instance folder](https://flask.palletsprojects.com/en/3.0.x/config/#instance-folders)).
+Flask uses `instance/db.sqlite`, the database prepared in step 4 (`sqlite:///db.sqlite` is relative to the [Flask instance folder](https://flask.palletsprojects.com/en/3.0.x/config/#instance-folders)).
 
 `--debug` flag enables Flask debug messages and auto-reload on code changes.
 
 `FLASK_SQLALCHEMY_ECHO=True` enables SQL query logging for debugging database interactions.
 
-### 7. Create a user
+### 8. Create a user
 
 Before logging in from the frontend, you need to create a user in the database. Open the 4th terminal and go to the `yaptide/` directory. Run:
 

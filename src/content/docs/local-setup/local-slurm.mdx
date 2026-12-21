@@ -164,13 +164,39 @@ CA_ALLOW_INSECURE_TOKENS=true
 SLURM_CPU_WORKER_COUNT=2
 ```
 
-### 5. Start the Ray engine (optional)
+### 5. Prepare the database
+
+Flask, the engine and the user commands expect the tables to exist; neither Flask nor the engine creates them. Create
+them once, from the `yaptide/` directory, with the same database and bucket settings Flask uses (the app does not start
+without the bucket settings):
+
+<Tabs syncKey="os">
+<TabItem label="Linux">
+
+```bash
+RESULTS_S3_BUCKET=yaptide-results RESULTS_S3_ENDPOINT=http://127.0.0.1:3900 RESULTS_S3_ACCESS_KEY=GK0123456789abcdef01234567 RESULTS_S3_SECRET_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef FLASK_SQLALCHEMY_DATABASE_URI="sqlite:///db.sqlite" poetry run flask --app yaptide.application prepare-db
+```
+
+</TabItem>
+<TabItem label="Windows (PowerShell)">
+
+```powershell
+$env:RESULTS_S3_BUCKET="yaptide-results"; $env:RESULTS_S3_ENDPOINT="http://127.0.0.1:3900"; $env:RESULTS_S3_ACCESS_KEY="GK0123456789abcdef01234567"; $env:RESULTS_S3_SECRET_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; $env:FLASK_SQLALCHEMY_DATABASE_URI="sqlite:///db.sqlite"; poetry run flask --app yaptide.application prepare-db
+```
+
+</TabItem>
+</Tabs>
+
+Flask keeps a relative SQLite path in its `instance/` folder, so this creates `instance/db.sqlite`. Run it again after
+pulling changes that add migrations: it applies the ones the database lacks.
+
+### 6. Start the Ray engine (optional)
 
 HPC jobs do not need the engine; it runs only direct simulations. To run those too, start Ray and the engine as in
-[Local Setup — Full Stack, step 4](/for_developers/local-setup/local-celery/#4-start-ray-and-the-engine), with the
+[Local Setup — Full Stack, step 5](/for_developers/local-setup/local-celery/#5-start-ray-and-the-engine), with the
 same `FLASK_SQLALCHEMY_DATABASE_URI` as Flask below.
 
-### 6. Start the Celery helper worker
+### 7. Start the Celery helper worker
 
 The helper worker submits the batch jobs to the cluster over SSH. Open a second backend terminal and go to the `yaptide/` directory. Run:
 
@@ -191,7 +217,7 @@ $env:FLASK_SQLALCHEMY_DATABASE_URI="sqlite:///instance/db.sqlite"; $env:BACKEND_
 </TabItem>
 </Tabs>
 
-### 7. Start the Flask API
+### 8. Start the Flask API
 
 Open a third backend terminal and go to the `yaptide/` directory. Run:
 
@@ -218,11 +244,11 @@ the browser links signed for `RESULTS_S3_PUBLIC_ENDPOINT`; it does not start wit
 
 **Why `FLASK_USE_CORS=True`?** During development, the frontend runs on `localhost:3000` and the backend on `localhost:5000`. Without CORS enabled, the browser blocks cross-origin requests.
 
-This creates `db.sqlite` inside `./instance/` (default [Flask instance folder](https://flask.palletsprojects.com/en/3.0.x/config/#instance-folders)).
+Flask uses `instance/db.sqlite`, the database prepared in step 5 (`sqlite:///db.sqlite` is relative to the [Flask instance folder](https://flask.palletsprojects.com/en/3.0.x/config/#instance-folders)).
 
 `--host 0.0.0.0` flag allows the SLURM container to reach the backend at `http://host.docker.internal:5000` (the host machine).
 
-### 8. Start Slurm, Keycloak and CA containers
+### 9. Start Slurm, Keycloak and CA containers
 
 Local slurm setup emulates PLGrid SLURM cluster settings and authentication. It requires multiple services to run, including a slurm database, a Keycloak instance, and a certificate authority.
 All of these can be started with a single command:
