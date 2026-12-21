@@ -104,8 +104,9 @@ A simulation deleted from the database is stopped the same way.
 
 ### Task Time Limit
 
-Simulation tasks have a **10-hour limit**. Once a minute the engine looks for tasks `RUNNING` for longer, cancels
-them, and they end as `FAILED`.
+Simulation tasks have a **10-hour limit**, kept by the task itself: a simulator still running 10 hours after it
+started is killed with its process group, and the task ends as `FAILED`, whatever state the database shows for it.
+Time spent waiting in Ray's queue for a free core does not count.
 
 ### Engine Restart
 

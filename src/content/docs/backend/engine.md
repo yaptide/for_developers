@@ -43,14 +43,15 @@ and when a task reports a new state; besides those, the loop runs timed steps:
 | Every | Step | What it does |
 |---|---|---|
 | 0.5 s | **Sweep** | Stops simulations cancelled or deleted in the database, starts `PENDING` ones, takes finished task results |
-| 1 s (while something runs) | **Save progress** | Writes the task updates waiting in the `ProgressInbox` to the task rows in one bulk update |
+| 1 s (while something runs) | **Save progress** | Writes the task updates waiting in the `ProgressInbox` to the task rows in one bulk update; updates a failed save could not write go back to the inbox |
 | on a new task state | **Save progress** | The same at once (at most twice a second), so e.g. `RUNNING` shows without waiting |
-| 1 min | **Overdue check** | Cancels tasks `RUNNING` for longer than 10 h; they end as `FAILED` |
 | 1 h | **Orphan sweep** | Has the `StorageCleaner` remove `work/` objects of simulations no longer in the database |
 
-A failing step (e.g. the database is down) is logged and repeated by the next sweep. When the engine keeps failing for
-a minute it exits; the container then stops and Docker restarts it (`restart: unless-stopped`), which brings the
-engine back through [recovery](#recovery-on-start).
+A failing step is logged and repeated by the next sweep. While the database is out of reach the engine waits for it,
+however long, with growing pauses (1 s, doubling up to 30 s); the tasks keep running on Ray meanwhile, and what
+finished is taken once the database is back. When the engine keeps failing for a minute for another reason, it exits;
+the container then stops and Docker restarts it (`restart: unless-stopped`), which brings the engine back through
+[recovery](#recovery-on-start).
 
 ## A Simulation's Path
 
@@ -60,6 +61,8 @@ engine back through [recovery](#recovery-on-start).
 2. **Tasks.** A task runs the simulator in `yaptide_task_<simulation>_<task>` under the temporary directory, in a
    process group of its own, and hands progress to the `ProgressInbox` actor. That actor keeps only the latest update
    of each task until the engine takes them. The task states move the simulation's state (`RUNNING` once a task runs).
+   A simulator still running 10 h after it started is killed by its task, which then ends `FAILED` (time spent
+   waiting for a free core does not count).
 3. **Task result.** When the simulator has written result files, the task packs them into one zstd compressed tar
    archive, puts it in the results bucket under `work/<simulation>/task_<task>.tar.zst`, removes its directory and
    returns its final state. A task without result files returns its logfiles instead and ends `FAILED`.
@@ -91,6 +94,7 @@ unfinished tasks to `CANCELED`. The next sweep sees the state, or that the simul
 The tasks run in the same container as the engine, so they do not survive a restart. On start the engine:
 
 1. Sets the bucket's lifecycle rule: objects under `work/` expire after 2 days, as a backstop to its own removals.
+   Only the engine's own rule (ID `work`) is replaced; other rules on the bucket are kept.
 2. Removes working directories nobody wrote to for a week (`run_simulation_worker.sh` already removed those of the
    previous run).
 3. Marks every direct simulation still `RUNNING`, `MERGING_QUEUED` or `MERGING_RUNNING` as `FAILED`, with its
@@ -127,15 +131,16 @@ Set in `docker-compose.yml` (see [Docker Deployment](/for_developers/backend/doc
 | `LOG_LEVEL_ROOT` | Log level of the engine (default `INFO`) |
 
 `run_simulation_worker.sh` starts the Ray head node with a 512 MB object store (in `/dev/shm`, hence
-`shm_size: 1gb`; it holds only each simulation's input), no dashboard and no usage statistics. An idle Ray worker process costs CPU, so after 5 minutes
-without tasks all but one are stopped (`RAY_num_workers_soft_limit`, `RAY_idle_worker_killing_time_threshold_ms`;
-`.env` may override them). Ray's own logs rotate at 50 MB per file with 2 backups (`RAY_ROTATION_MAX_BYTES`,
-`RAY_ROTATION_BACKUP_COUNT`); Ray's default, 512 MB with 5, would let its periodic state dumps grow for weeks. The
-container's health check asks Ray's GCS (`ray health-check`) and checks that the raylet
-runs.
+`shm_size: 1gb`; it holds only each simulation's input), no dashboard and no usage statistics. An idle Ray worker
+process costs CPU, so after 5 minutes without tasks all but one are stopped (`RAY_num_workers_soft_limit`,
+`RAY_idle_worker_killing_time_threshold_ms`; `.env` may override them). Ray's own logs rotate at 50 MB per file with
+2 backups (`RAY_ROTATION_MAX_BYTES`, `RAY_ROTATION_BACKUP_COUNT`); Ray's default, 512 MB with 5, would let its
+periodic state dumps grow for weeks. The container's health check asks Ray's GCS (`ray health-check`) and checks that
+the raylet runs.
 
-Fixed in `engine.py`: the sweep interval (0.5 s), progress saving (1 s), the task time limit (10 h, checked every
-minute), the orphan sweep (1 h) and the time the engine keeps failing before it exits (1 min). In `simulation.py`: the
+Fixed in `engine.py`: the sweep interval (0.5 s), progress saving (1 s), the task time limit (10 h, kept by the task
+itself), the orphan sweep (1 h), the longest pause while waiting for the database (30 s) and the time the engine keeps
+failing for other reasons before it exits (1 min). In `simulation.py`: the
 archive's zstd level (3), the merge's unpack threads (4) and the most result files per archive (10,000).
 
 ## Tests
