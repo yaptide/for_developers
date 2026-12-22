@@ -7,23 +7,27 @@ Direct simulations are run by the **engine**: one long-lived Python process in t
 container, next to a single-node **Ray** cluster. Flask only stores a simulation in the database; the engine starts
 it, runs its tasks on Ray, saves their progress, merges their results, writes the result pages to the results bucket
 and stops it when it is cancelled. Flask and the engine never call each other: the database is the only thing they
-share, together with the bucket.
+share, together with the bucket. The database tells the engine what changed through Postgres notifications.
 
 | Code | Role |
 |---|---|
 | `yaptide/engine/engine.py` | The engine: its loop, the Ray tasks and actors, recovery |
 | `yaptide/engine/simulation.py` | What a task and the merge run: the simulator, the task archive, `merge_and_store`, `PageWriter` |
 | `yaptide/engine/pymc.py`, `yaptide/engine/progress/` | Simulator commands, the subprocess and its process group, progress monitors |
+| `yaptide/persistence/models.py` | The trigger sending the engine its events (`NOTIFY_ENGINE_FUNCTION`, `NOTIFY_ENGINE_TRIGGER`) |
+| `yaptide/persistence/database.py` | `listen_to`: listens on a channel, connecting again whenever the connection is lost |
 | `yaptide/routes/direct_routes.py` | `POST /jobs/direct` stores the simulation `PENDING`, `DELETE` sets it `CANCELED` |
 | `run_simulation_worker.sh` | Starts Ray, then the engine |
 
 ```
-Flask ── POST /jobs/direct ──▶ PostgreSQL ◀── sweeps (0.5 s), progress, states, estimators ──┐
-                                                                                            │
-simulation_worker container                                                                 │
-┌───────────────────────────────────────────────────────────────────────────────────────────┴─┐
-│ Engine (main process)                                                                       │
-│   │ submits                      ▲ events: task/merge finished, task state changed          │
+Flask ── POST /jobs/direct ──▶ PostgreSQL ◀── sweeps, progress, states, estimators ─────────┐
+                                  │ NOTIFY yaptide_engine: PENDING, CANCELED, DELETED       │
+simulation_worker container       ▼                                                         │
+┌─────────────────────────────────┴─────────────────────────────────────────────────────────┴─┐
+│ listener (thread, own connection) ──▶ queue ◀── events: task/merge finished, state changed  │
+│                                         │                                                   │
+│ Engine (main process) ◀─────────────────┘                                                   │
+│   │ submits                      ▲                                                          │
 │   ▼                              │                                                          │
 │ Ray: run_task × N (1 CPU each) ──┴── progress ──▶ ProgressInbox (actor)                     │
 │   │                                                                                         │
@@ -31,23 +35,30 @@ simulation_worker container                                                     
 │   ▼                                                                                         │
 │ bucket: work/<sim>/task_<n>.tar.zst ──▶ merge_task (0 CPU) ──▶ bucket: pages (Zarr)         │
 │                                                                                             │
-│ StorageCleaner (actor): removes work/ objects of deleted simulations                        │
+│ StorageCleaner (actor): removes work/ objects and pages of deleted simulations              │
 └─────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## The Loop
 
-The engine handles one thing at a time from a single queue. Ray puts an event into it when a task or merge finishes
-and when a task reports a new state; besides those, the loop runs timed steps:
+The engine handles one thing at a time from a single queue. Two sources put events into it:
 
-| Every | Step | What it does |
+- **Postgres**, through the [listener](#database-events): a direct simulation stored or set `PENDING`, a direct
+  simulation set `CANCELED`, and a simulation of any platform deleted.
+- **Ray**: a task or merge finished, a task reported a new state.
+
+| When | Step | What it does |
 |---|---|---|
-| 0.5 s | **Sweep** | Stops simulations cancelled or deleted in the database, starts `PENDING` ones, takes finished task results |
+| `PENDING` event | **Start** | Starts the simulation if it is still `PENDING` and not already running |
+| `CANCELED` event | **Stop** | Stops the simulation's tasks or merge ([Cancel and Delete](#cancel-and-delete)) |
+| `DELETED` event | **Stop and remove** | The same, then has the `StorageCleaner` remove the simulation's objects in storage, result pages included |
+| task or merge finished | **Collect** | Takes the finished task results, starts the merge, finishes the simulation |
+| at start, after the listener (re)connects, after a failed step | **Sweep** | Stops simulations cancelled or deleted in the database, starts `PENDING` ones, takes finished task results |
 | 1 s (while something runs) | **Save progress** | Writes the task updates waiting in the `ProgressInbox` to the task rows in one bulk update; updates a failed save could not write go back to the inbox |
 | on a new task state | **Save progress** | The same at once (at most twice a second), so e.g. `RUNNING` shows without waiting |
 | 1 h | **Orphan sweep** | Has the `StorageCleaner` remove `work/` objects of simulations no longer in the database |
 
-A failing step is logged and repeated by the next sweep. While the database is out of reach the engine waits for it,
+A failing step is logged and followed by one sweep before the next event, which catches what the step missed. While the database is out of reach the engine waits for it,
 however long, with growing pauses (1 s, doubling up to 30 s); the tasks keep running on Ray meanwhile, and what
 finished is taken once the database is back. When the engine keeps failing for a minute for another reason, it exits;
 the container then stops and Docker restarts it (`restart: unless-stopped`), which brings the engine back through
@@ -55,7 +66,7 @@ the container then stops and Docker restarts it (`restart: unless-stopped`), whi
 
 ## A Simulation's Path
 
-1. **Start.** The sweep finds the simulation `PENDING`. The engine puts its input files into Ray's object store once
+1. **Start.** The `PENDING` event (or a sweep) brings the simulation to the engine. The engine puts its input files into Ray's object store once
    and submits one `run_task` per task row (`num_cpus=1`, no retries). Ray runs as many at once as the cluster has
    CPUs (`RAY_NUM_CPUS`, by default `MAX_CORES`); the rest wait in Ray's queue.
 2. **Tasks.** A task runs the simulator in `yaptide_task_<simulation>_<task>` under the temporary directory, in a
@@ -82,12 +93,49 @@ results.
 ## Cancel and Delete
 
 `DELETE /jobs/direct` only sets the simulation (row-locked, so a final state reached meanwhile is kept) and its
-unfinished tasks to `CANCELED`. The next sweep sees the state, or that the simulation is gone from the database, and:
+unfinished tasks to `CANCELED`. The commit sends the `CANCELED` event; deleting a simulation
+(`DELETE /user/simulations`) sends `DELETED`. On either event the engine, if it runs the simulation:
 
 - cancels the simulation's Ray tasks (not forced: a forced cancel would kill the Ray worker process, which may already
   hold a task of another simulation). The cancel interrupts the task's wait for its simulator, which then kills the
   simulator's whole process group (`os.killpg`), including processes it started itself (e.g. FLUKA's);
 - removes the working directories and the task archives under `work/<simulation>/`.
+
+On `DELETED` the engine then hands the simulation to the `StorageCleaner`, which removes its result pages
+(`simulations/<id>/…`) as well ([Storage Cleanup](#storage-cleanup)). This also holds for HPC simulations, whose
+pages the engine removes although it does not run them. The delete request itself only removes the rows, and is
+refused while the simulation is pending, running or merging: a merge still running would write pages after the
+others were removed.
+
+## Database Events
+
+A trigger on `"Simulation"`, `simulation_engine_events`, calls the function `notify_engine()`, which sends a
+notification on the channel `yaptide_engine`. Postgres delivers it when the transaction commits, so any writer is
+covered (routes, `db_manage`, psql) and a rolled-back change sends nothing.
+
+| Change | Event |
+|---|---|
+| A direct simulation inserted, or its `job_state` set, to `PENDING` or `CANCELED` | `PENDING` or `CANCELED` |
+| A simulation of any platform deleted | `DELETED` |
+
+The payload is JSON: `{"simulation": <id>, "platform": "DIRECT" | "BATCH", "event": <event>}`. The states the
+engine writes itself (`RUNNING`, `MERGING_QUEUED`, `MERGING_RUNNING`, `COMPLETED`, `FAILED`), other columns, and
+`PENDING` or `CANCELED` of HPC simulations send nothing. The migration `7c4e1a9d2b6f` creates the function and the
+trigger; a database whose tables were only created from the models gets them from `prepare_database`
+([Migrations on Start](/for_developers/backend/database/#migrations-on-start)). SQLite has no notifications, so
+nothing is created there.
+
+The **listener** is a thread in the engine with a connection of its own (`listen_to` in
+`yaptide/persistence/database.py`): autocommit, `LISTEN yaptide_engine`, TCP keepalives (idle 30 s, interval 10 s,
+3 probes) so a connection that died silently is noticed. It puts each notification into the engine's queue. After
+every (re)connection it puts a sweep into the queue first, which catches what was committed while nobody listened;
+a lost connection is opened again after 1 s. If the thread dies, the engine exits (checked every second) and Docker
+restarts the container, so the engine never runs without events. On SQLite (local development) the listener puts a
+sweep into the queue every 2 s instead.
+
+A `DELETED` event sent while the engine is down (a restart, a deploy) is lost. A sweep cannot see it, the row is
+gone; the hourly orphan sweep removes the simulation's `work/` objects but never its pages, which then stay in the
+bucket with nothing pointing at them.
 
 ## Recovery on Start
 
@@ -100,21 +148,24 @@ The tasks run in the same container as the engine, so they do not survive a rest
 3. Marks every direct simulation still `RUNNING`, `MERGING_QUEUED` or `MERGING_RUNNING` as `FAILED`, with its
    unfinished tasks, and removes its task archives.
 
-The first sweep then starts every `PENDING` simulation, including those submitted while the worker was down.
+The first sweep, run before any event, then starts every `PENDING` simulation, including those submitted while the
+worker was down.
 
 ## Storage Cleanup
 
 What tasks store under `work/` is removed by the engine when a simulation completes, fails or is stopped. Two backstops
 catch what is left (a crash, a failed removal, a simulation deleted while its tasks were storing):
 
-- The **`StorageCleaner`** actor removes the `work/` objects of simulations no longer in the database, one simulation
-  at a time, so the engine does not wait for it. The engine hands it those found by the hourly orphan sweep. It only
-  considers ids below the newest simulation's and checks the database again before removing anything, so an engine
-  given an empty database, or one restored from an older backup, does not empty the bucket.
+- The **`StorageCleaner`** actor removes the objects of simulations no longer in the database, one simulation at a
+  time, so the engine does not wait for it. The engine hands it the simulations of `DELETED` events (result pages
+  included) and those found by the hourly orphan sweep (`work/` objects only). The orphan sweep only considers ids
+  below the newest simulation's, and the cleaner checks the database again before removing anything (the simulation
+  must be gone and its id must not come again), so an engine given an empty database, or one restored from an older
+  backup, does not empty the bucket.
 - The bucket's **lifecycle rule** expires everything under `work/` after 2 days.
 
-Result pages (`simulations/<id>/…`) are never touched by either; they go with the simulation
-([Result Storage](/for_developers/backend/result-storage/)).
+Result pages (`simulations/<id>/…`) are removed only on a `DELETED` event, never by a guess: neither the orphan sweep
+nor the lifecycle rule touches them ([Result Storage](/for_developers/backend/result-storage/#deleting)).
 
 ## Configuration
 
@@ -122,7 +173,7 @@ Set in `docker-compose.yml` (see [Docker Deployment](/for_developers/backend/doc
 
 | Variable | Description |
 |---|---|
-| `FLASK_SQLALCHEMY_DATABASE_URI` | The database Flask uses; the engine and the merges read and write it directly |
+| `FLASK_SQLALCHEMY_DATABASE_URI` | The database Flask uses; the engine and the merges read and write it directly, and the listener listens on it |
 | `RESULTS_S3_BUCKET`, `RESULTS_S3_ENDPOINT`, `RESULTS_S3_ACCESS_KEY`, `RESULTS_S3_SECRET_KEY` | The results bucket, the same as Flask's: task archives and pages |
 | `RAY_NUM_CPUS` | Tasks run at once; empty means `MAX_CORES`, at least 1 |
 | `MAX_CORES` | CPU limit of the container |
@@ -138,7 +189,7 @@ process costs CPU, so after 5 minutes without tasks all but one are stopped (`RA
 periodic state dumps grow for weeks. The container's health check asks Ray's GCS (`ray health-check`) and checks that
 the raylet runs.
 
-Fixed in `engine.py`: the sweep interval (0.5 s), progress saving (1 s), the task time limit (10 h, kept by the task
+Fixed in `engine.py`: progress saving (1 s, at once on a new task state but at most every 0.5 s), the task time limit (10 h, kept by the task
 itself), the orphan sweep (1 h), the longest pause while waiting for the database (30 s) and the time the engine keeps
 failing for other reasons before it exits (1 min). In `simulation.py`: the
 archive's zstd level (3), the merge's unpack threads (4) and the most result files per archive (10,000).
@@ -146,4 +197,5 @@ archive's zstd level (3), the merge's unpack threads (4) and the most result fil
 ## Tests
 
 `tests/test_engine.py` runs the engine on a local Ray cluster, and the integration tests run it in a background thread.
+`tests/test_engine_events.py` checks the trigger and the listener on PostgreSQL.
 See [Testing](/for_developers/backend/testing/#engine-tests).

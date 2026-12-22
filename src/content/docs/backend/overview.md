@@ -39,7 +39,7 @@ yaptide/
 │   │   ├── user_routes.py      # User simulation management
 │   │   └── utils/              # @requires_auth, tokens, state helpers
 │   ├── engine/
-│   │   ├── engine.py           # The engine: database sweeps, Ray tasks, progress, recovery
+│   │   ├── engine.py           # The engine: database events and sweeps, Ray tasks, progress, recovery
 │   │   ├── simulation.py       # run_task body, task archives, merge_and_store, PageWriter
 │   │   ├── pymc.py             # Simulator commands and subprocess handling
 │   │   └── progress/           # FLUKA progress monitor

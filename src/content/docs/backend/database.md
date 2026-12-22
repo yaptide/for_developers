@@ -207,7 +207,10 @@ The database is brought to the current models when the Flask container starts, b
 
 - A database with an `alembic_version` table is upgraded to the latest revision (`flask db upgrade`).
 - A database without it (a new one, or one whose tables were only ever created from the models) gets the missing
-  tables from the models and is stamped with the latest revision, so later migrations apply to it.
+  tables from the models and is stamped with the latest revision, so later migrations apply to it. On PostgreSQL it
+  also gets the trigger that sends the engine its events
+  ([Database Events](/for_developers/backend/engine/#database-events)), which `create_all` skips for tables that
+  already exist.
 
 The application never creates tables on import. The same step can be run by hand, e.g. for local development:
 

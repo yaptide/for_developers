@@ -68,7 +68,9 @@ Returns only simulations in the specified states.
 
 ## Delete Simulation
 
-Remove a simulation and all its associated data (results, logfiles, inputs) from the database. The simulation must be in a terminal state (`COMPLETED`, `FAILED`, or `CANCELED`).
+Remove a simulation and all its associated data (results, logfiles, inputs) from the database. The simulation must be in a terminal state (`COMPLETED`, `FAILED`, or `CANCELED`); a simulation that is pending, running or merging (`UNKNOWN`, `PENDING`, `RUNNING`, `MERGING_QUEUED`, `MERGING_RUNNING`) cannot be deleted.
+
+The request removes only the database rows. Its commit notifies the engine, which then removes the simulation's objects in the results bucket, result pages included, shortly after the response ([Engine](/for_developers/backend/engine/#cancel-and-delete)).
 
 ```http
 DELETE /user/simulations?job_id=abc123-def456
@@ -85,9 +87,9 @@ Cookie: access_token=<jwt>
 
 **Errors:**
 - `400` — Missing `job_id`
-- `403` — Simulation belongs to another user
+- `401` — Simulation belongs to another user
+- `403` — Simulation is pending, running or merging (cannot delete)
 - `404` — Simulation not found
-- `409` — Simulation is still running (cannot delete)
 
 ---
 

@@ -114,6 +114,7 @@ These fixtures load JSON from `tests/res/` resource files.
 | `test_download_fluka.py` | FLUKA binary download from S3 |
 | `test_download_topas.py` | TOPAS binary download from S3 |
 | `test_migrations.py` | Every migration up and down on PostgreSQL, data migrations, `prepare_database` |
+| `test_engine_events.py` | The trigger's events for the engine and the listener, on PostgreSQL |
 | `test_estimator_matching.py` | Estimators bound to the editor outputs by their result file (`POST /results`, `GET /results`) |
 | `test_result_storage.py` | Result pages written to the bucket as Zarr, signed links in `GET /results`, replaced pages and deleted simulations removed |
 | `test_result_format.py` | The Zarr page writer and reader without zstandard (gzip) and uncompressed |
@@ -124,8 +125,9 @@ These fixtures load JSON from `tests/res/` resource files.
 `tests/test_engine.py` runs the engine against a local Ray cluster (module fixture `cluster`) and a SQLite file
 shared with the Ray workers, which also write to the tests' results bucket. Simulations are stored through the Flask
 test client as in production and the tests drive the engine's sweeps and events directly. They cover running and
-storing a simulation, cancel, failing input, the task time limit, recovery after a restart, FLUKA through the mock
-simulator, and the storage cleanup and orphan sweep. The fake simulator is a POSIX script, so these tests are skipped
+storing a simulation, a simulation run by events alone, cancel and delete events, failing input, the task time limit,
+recovery after a restart, FLUKA through the mock simulator, the storage cleanup and orphan sweep, the sweep after a
+failed event, and the engine stopping when its listener dies. The fake simulator is a POSIX script, so these tests are skipped
 on Windows.
 
 Related unit tests: `test_job_status.py` (job state from task totals, direct and HPC), `test_final_states.py`
@@ -149,16 +151,19 @@ a background thread for the duration of a test, so `POST /jobs/direct` is picked
 The SHIELD-HIT12A tests need the binary: the `shieldhit_binary_installed` fixture downloads it into `bin/` (from S3
 with the `S3_*` settings, otherwise the demo version) unless it is already there.
 
-### Migration Tests
+### Migration and Database Event Tests
 
-`tests/test_migrations.py` needs an **empty PostgreSQL database** given in `TEST_DATABASE_URI`; without it the tests
-are skipped (SQLite cannot run all migrations). The tests run every migration from an empty database to the latest
-revision, back down and up again, check that the data migrations carry existing rows over, and that
-`prepare_database` creates a new database or upgrades a migrated one. Each test leaves the database empty.
+`tests/test_migrations.py` and `tests/test_engine_events.py` need an **empty PostgreSQL database** given in
+`TEST_DATABASE_URI`; without it the tests are skipped (SQLite cannot run all migrations and has no notifications).
+The migration tests run every migration from an empty database to the latest revision, back down and up again, check
+that the data migrations carry existing rows over, and that `prepare_database` creates a new database or upgrades a
+migrated one. The event tests check which changes send events (only after commit), that `prepare_database` adds the
+trigger to a database created from the models, and that the listener sweeps after (re)connecting, including after its
+connection is killed. Each test leaves the database empty.
 
 ```bash
 docker run -d --rm --name yaptide-test-pg -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=migrations -p 55432:5432 postgres:16-alpine
-TEST_DATABASE_URI=postgresql+psycopg://postgres:pw@localhost:55432/migrations poetry run pytest tests/test_migrations.py
+TEST_DATABASE_URI=postgresql+psycopg://postgres:pw@localhost:55432/migrations poetry run pytest tests/test_migrations.py tests/test_engine_events.py
 docker stop yaptide-test-pg
 ```
 
