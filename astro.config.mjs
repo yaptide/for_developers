@@ -44,7 +44,7 @@ export default defineConfig({
               slug: "local-setup/local-frontend-demo",
             },
             {
-              label: "Full Stack - Celery Workers",
+              label: "Full Stack - Ray Engine",
               slug: "local-setup/local-celery",
             },
             {
@@ -61,7 +61,7 @@ export default defineConfig({
               slug: "docker-setup/docker-frontend-demo",
             },
             {
-              label: "Full Stack - Celery Workers",
+              label: "Full Stack - Ray Engine",
               slug: "docker-setup/docker-celery",
             },
             {
@@ -123,6 +123,7 @@ export default defineConfig({
             { label: "Database", slug: "backend/database" },
             { label: "Result Storage", slug: "backend/result-storage" },
             { label: "Results Merging", slug: "backend/results-merging" },
+            { label: "Engine", slug: "backend/engine" },
             {
               label: "Simulation Lifecycle",
               slug: "backend/simulation-lifecycle",

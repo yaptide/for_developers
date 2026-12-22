@@ -149,19 +149,18 @@ Submit a simulation and verify it runs successfully with the new binary version.
 When the simulation worker container starts (`run_simulation_worker.sh`):
 
 ```
-1. Check for S3 environment variables
-   ├── If set:
-   │   ├── Download encrypted archive from S3
-   │   ├── Decrypt with password + salt
-   │   ├── Extract binary to /usr/local/bin/
-   │   └── Set executable permissions
-   └── If not set:
-       ├── Download demo SHIELD-HIT12A from public URL
-       └── Extract to /usr/local/bin/
-
-2. Verify binary is executable
-3. Start Celery simulation worker
+1. SHIELD-HIT12A (simulators.py download-shieldhit --dir /simulators/shieldhit12a/bin --decrypt)
+   ├── S3 settings set: download the encrypted archive from S3, decrypt with password + salt
+   └── otherwise:       download the demo SHIELD-HIT12A from the public URL
+2. TOPAS and FLUKA, only when their S3 settings are set (into /simulators)
+   (/simulators is the `simulators` volume; its bin directories are on the PATH)
+3. Remove working directories (yaptide_task_*) and Ray logs left by the previous run
+4. Start a Ray head node in the background (RAY_NUM_CPUS CPUs, default MAX_CORES; token auth)
+5. Start the engine in the foreground; when it stops, the container restarts
 ```
+
+A failed download is logged and the worker starts with the binaries already in the volume, if any. See
+[Engine](/for_developers/backend/engine/) for what the engine does once it runs.
 
 ## Security
 

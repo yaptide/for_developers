@@ -15,7 +15,7 @@ User creates geometry  →  Editor JSON  →  Converter  →  Simulator input fi
               ┌────────────┼────────────┐
               ▼            ▼            ▼
          Direct        Batch         Local
-         (Celery)      (Slurm/SSH)   (Geant4 Wasm)
+         (Ray engine)  (Slurm/SSH)   (Geant4 Wasm)
               │            │            │
               ▼            ▼            ▼
          Simulator runs on their respective platforms
@@ -58,7 +58,7 @@ files_dict = run_parser(parser, json_data, output_dir=Path("./out"))
 **Client-side** (input file preview and Geant4 Wasm path):
 The same converter runs in the browser via **Pyodide** (Python compiled to WebAssembly). The Pyodide Web Worker calls `converter.api.run_parser` and returns the generated files to the UI thread via `comlink`.
 
-## Step 3a: Direct Execution (Celery)
+## Step 3a: Direct Execution (engine on Ray)
 
 Used for SHIELD-HIT12A and FLUKA when running on the backend server.
 
@@ -67,21 +67,32 @@ POST /jobs/direct
   body: { sim_data, ntasks, sim_type: "shieldhit" }
 ```
 
-1. Flask creates a `CelerySimulationModel` row and N `CeleryTaskModel` rows.
-2. A **Celery chord** is dispatched: N `run_single_simulation` tasks execute in parallel.
+1. Flask stores a `CelerySimulationModel` row in state `PENDING`, its N `CeleryTaskModel` rows and the input in one
+   commit, and returns. Nothing is queued: Flask does not talk to the simulation worker.
+2. The **engine** in the simulation worker sweeps the database every 0.5 s. It finds the `PENDING` simulation and
+   submits N `run_task` Ray tasks, one CPU each; Ray runs as many at once as the worker has CPUs.
 3. Each task:
-   - Writes input files to a temp directory
-   - Spawns the simulator binary as a subprocess
-   - Monitors progress via a background thread reading stdout/logfiles
-   - POSTs status updates to `POST /tasks` (primaries completed, estimated time)
-4. When all N tasks complete, a **merge task** (`merge_results`) runs:
-   - Reads the tasks' result files one at a time and averages them
+   - Writes input files to a working directory of its own
+   - Spawns the simulator binary as a subprocess in its own process group
+   - Monitors progress via a background thread reading the simulator's log
+   - Reports progress to the engine's `ProgressInbox` actor; the engine writes it to the task rows (at most once a
+     second, at once when a task changes state)
+   - Packs its result files into one zstd tar archive and puts it in the results bucket under
+     `work/<simulation>/task_<n>.tar.zst`
+4. When all N tasks have ended, one **merge task** (`merge_task`) runs:
+   - Fetches and unpacks the task archives (four at a time) and averages the result files one at a time
      ([Results Merging](/for_developers/backend/results-merging/))
-   - POSTs them to `POST /results`, which writes each page to the results bucket as a Zarr array and records it in
-     the database (`EstimatorModel` → `PageModel` → `PageObjectModel`)
+   - Writes each merged page to the results bucket as a Zarr array as it goes, then records the estimators and
+     pages in the database (`EstimatorModel` → `PageModel` → `PageObjectModel`) and marks the simulation
+     `COMPLETED`. The results never travel through Flask.
+   - The engine then removes the task archives under `work/<simulation>/`.
 5. Job state transitions: `PENDING → RUNNING → MERGING_QUEUED → MERGING_RUNNING → COMPLETED`
 
-**Polling**: The UI polls `GET /jobs/direct?job_id=<id>` at intervals to check status and fetch partial progress.
+**Cancel**: `DELETE /jobs/direct` only sets the state to `CANCELED`; the next sweep stops the simulation's Ray tasks
+and their simulators. See [Engine](/for_developers/backend/engine/).
+
+**Polling**: The UI polls `GET /jobs/direct?job_id=<id>` at intervals; the state and progress come from the task
+rows the engine writes.
 
 ## Step 3b: Batch Execution (Slurm via SSH)
 

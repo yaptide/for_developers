@@ -3,7 +3,7 @@ title: Simulation Lifecycle
 description: Job and task state machines for YAPTIDE simulations.
 ---
 
-Every simulation goes through a defined state machine. This page documents the states, transitions, and the differences between direct (Celery) and batch (Slurm) execution paths.
+Every simulation goes through a defined state machine. This page documents the states, transitions, and the differences between direct (engine on Ray) and batch (Slurm) execution paths.
 
 ## Job States
 
@@ -21,7 +21,7 @@ UNKNOWN ─────> PENDING ─────> RUNNING ─────> MERGI
 | `UNKNOWN` | Initial state, before any processing |
 | `PENDING` | Job accepted, tasks being created |
 | `RUNNING` | At least one task is actively simulating |
-| `MERGING_QUEUED` | All tasks complete, merge task is waiting in the Celery queue |
+| `MERGING_QUEUED` | All tasks ended, the merge is submitted (direct: a Ray task; HPC: the collect job) |
 | `MERGING_RUNNING` | Merge task is actively averaging results |
 | `COMPLETED` | Results stored, job finished successfully |
 | `FAILED` | One or more tasks failed, or the merge failed |
@@ -39,63 +39,80 @@ Each job contains N tasks (one per parallel simulation run). Tasks have their ow
 | `RUNNING` | Simulator binary is executing |
 | `COMPLETED` | Simulation finished, output available |
 | `FAILED` | Simulator crashed or timed out |
-| `CANCELED` | Task was revoked |
+| `CANCELED` | Task was cancelled with its simulation |
 
-## Direct Execution (Celery)
+## Direct Execution (engine on Ray)
+
+Direct simulations are run by the engine in the simulation worker container. Flask only writes to the database; the
+engine finds what changed there by sweeping it every 0.5 s. See [Engine](/for_developers/backend/engine/) for the
+engine itself.
 
 ### Submission
 
 ```python
 POST /jobs/direct
-  → Create CelerySimulationModel (state: PENDING)
-  → Create N CeleryTaskModel rows (state: PENDING)
   → Convert editor JSON → simulator input files
-  → Dispatch Celery chord:
-      group(run_single_simulation × N) | set_merging_queued_state | merge_results
+  → Create CelerySimulationModel (state: PENDING), N CeleryTaskModel rows (task_id 0…N-1, state: PENDING)
+    and the InputModel, in one commit
+  → Return { job_id }        # nothing is queued
+Engine, next sweep (≤ 0.5 s later):
+  → Submit run_task × N to Ray (num_cpus=1 each; Ray runs as many at once as the worker has CPUs)
 ```
 
 ### Task Execution
 
-Each `run_single_simulation` task:
+Each `run_task` Ray task:
 
-1. Receives input files and a task index
-2. Creates a temporary directory
-3. Writes input files
-4. Spawns the simulator binary (`shieldhit`, `fluka_sim`) as a subprocess
-5. Starts a **monitoring thread** that reads stdout/logfiles for progress
-6. Periodically POSTs progress to `POST /tasks`:
-   ```json
-   {
-     "task_id": 0,
-     "simulated_primaries": 5000,
-     "requested_primaries": 10000,
-     "estimated_time": 42
-   }
-   ```
-7. On completion, leaves the result files in its directory and returns the directory's path
+1. Receives the input files (put once into Ray's object store per simulation) and its task id
+2. Writes the input files to a working directory of its own (`yaptide_task_<simulation>_<task>` under the
+   temporary directory)
+3. Spawns the simulator binary (`shieldhit`, `rfluka`) as a subprocess in its own process group
+4. Starts a **monitoring thread** that reads the simulator's log for progress
+5. Hands progress to the engine's `ProgressInbox` actor, which keeps the latest update of each task. The engine saves
+   the waiting updates to the task rows once a second, and at once (at most twice a second) when a task changes its
+   state; the job state follows the task states.
+6. On completion, packs its result files into one zstd tar archive, puts it in the results bucket under
+   `work/<simulation>/task_<task>.tar.zst`, removes its directory and returns its final state and logfiles
 
 ### Merge Step
 
-When all N tasks complete, the `merge_results` **callback task** runs:
+When every task of a simulation has ended, the engine stores the logfiles of failed tasks and submits one
+`merge_task` Ray task (state `MERGING_QUEUED`, then `MERGING_RUNNING`). The merge:
 
-1. Reads the tasks' result files one at a time and **averages** them (weighted by primaries per task)
-2. Removes the tasks' directories
-3. Sends the merged estimators to `POST /results`, which stores them and updates the job state to `COMPLETED`
+1. Fetches and unpacks the task archives, four at a time, checking that they hold only result files
+2. Reads the result files one at a time and **averages** them (weighted by primaries per task)
+3. Writes each merged page to the results bucket as a Zarr array as it goes (`PageWriter`)
+4. Records the estimators and pages in the database and sets the job state to `COMPLETED`
 
-A task without result files is left out of the merge. If no task has any, or a result file cannot be read, the job
-state is set to `FAILED`. See [Results Merging](/for_developers/backend/results-merging/).
+Afterwards the engine removes the task archives. A task without result files is left out of the merge. If no task
+has any, the merge fails, or the simulation was cancelled meanwhile, the job state is set to `FAILED` (or stays
+`CANCELED`) and any pages the merge wrote are deleted. See
+[Results Merging](/for_developers/backend/results-merging/).
 
 ### Cancellation
 
 ```python
 DELETE /jobs/direct?job_id=<id>
-  → Revoke all Celery tasks (terminate=True)
-  → Set job state to CANCELED
+  → Set job state to CANCELED (row-locked: a state reached meanwhile is not overwritten)
+  → Set its PENDING and RUNNING tasks to CANCELED
+Engine, next sweep (≤ 0.5 s later):
+  → Cancel the simulation's Ray tasks; each task kills its simulator's process group
+  → Remove the working directories and the task archives under work/<simulation>/
 ```
+
+A simulation deleted from the database is stopped the same way.
 
 ### Task Time Limit
 
-Simulation tasks have a **10-hour hard time limit** (configured in the Celery worker). Tasks exceeding this are killed.
+Simulation tasks have a **10-hour limit**, kept by the task itself: a simulator still running 10 hours after it
+started is killed with its process group, and the task ends as `FAILED`, whatever state the database shows for it.
+Time spent waiting in Ray's queue for a free core does not count.
+
+### Engine Restart
+
+The engine's tasks run in the same container as the engine. When the container restarts, the engine marks every
+direct simulation still `RUNNING`, `MERGING_QUEUED` or `MERGING_RUNNING` as `FAILED` and deletes its task archives;
+`PENDING` simulations are started by the first sweep.
 
 ## Batch Execution (Slurm via SSH)
 
@@ -162,13 +179,14 @@ DELETE /jobs/batch?job_id=<id>
 
 ## Worker Communication
 
-Both execution paths use **HTTP callbacks** for workers to report state back to Flask:
+The engine writes the state, progress and results of direct simulations to the database itself. HPC jobs use
+**HTTP callbacks** to report back to Flask:
 
 | Endpoint | Who Calls It | Purpose |
 |---|---|---|
-| `POST /tasks` | Simulation worker / cluster watcher | Update task progress (primaries, estimated time) |
-| `POST /results` | Merge task / collect job | Store final results |
-| `POST /jobs` | Helper worker | Update job-level state |
+| `POST /tasks` | Cluster watcher | Update task progress (primaries, estimated time) |
+| `POST /results` | Collect job | Store final results (pages with their values) |
+| `POST /jobs` | Helper worker / cluster | Update job-level state |
 
 These internal endpoints are authenticated with a **simulation update key** — a 7-day JWT generated at job submission and stored (hashed) in the `SimulationModel`.
 

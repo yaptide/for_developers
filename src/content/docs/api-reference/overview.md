@@ -64,7 +64,7 @@ Error responses include `message` and often `status_code`:
 
 ### Internal Endpoints
 
-Some endpoints are **worker-facing only** — called by Celery simulation workers or batch polling helpers to report progress back to the backend:
+Some endpoints are **worker-facing only** — called by the HPC side (helper worker, cluster scripts) to report progress back to the backend (the engine writes direct simulations' progress to the database itself):
 
 | Endpoint | Purpose |
 |---|---|

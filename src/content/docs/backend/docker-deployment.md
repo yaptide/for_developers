@@ -11,11 +11,11 @@ The backend deployment uses **Docker Compose** with 7 services. This is the reco
 # Simplified view of docker-compose.yml
 services:
   garage:         # S3 bucket for the result pages
-  redis:          # Celery broker + result backend
+  redis:          # Celery broker + result backend (HPC submits)
   postgresql:     # Primary database
   yaptide_flask:  # Flask API server (gunicorn)
-  yaptide_simulation_worker:  # Celery simulation worker
-  yaptide_helper_worker:      # Celery helper worker
+  yaptide_simulation_worker:  # Ray + the engine: runs direct simulations
+  yaptide_helper_worker:      # Celery helper worker (HPC submits)
   nginx:          # Reverse proxy with TLS
 ```
 
@@ -24,11 +24,11 @@ services:
 | Service | Image | Port | Role |
 |---|---|---|---|
 | `garage` | `dxflrs/garage:v2.6.0` | 3900 (internal) | S3 object storage for result pages, bucket `yaptide-results`, persisted via named volumes |
-| `redis` | `redis:8-alpine` | 6379 (internal) | Celery message broker and result backend |
+| `redis` | `redis:8-alpine` | 6379 (internal) | Celery message broker and result backend, for HPC submits |
 | `postgresql` | `postgres:16-alpine` | 5432 (internal) | Primary database, persisted via named volume |
 | `yaptide_flask` | `Dockerfile-flask` | 6000 (internal) | Flask API server under gunicorn, migrates the database on start |
-| `yaptide_simulation_worker` | `Dockerfile-simulation-worker` | — | Runs simulator binaries via Celery |
-| `yaptide_helper_worker` | `Dockerfile-helper-worker` | — | Batch job submission and cleanup via Celery |
+| `yaptide_simulation_worker` | `Dockerfile-simulation-worker` | — (Ray's ports stay inside the container network) | A single-node Ray cluster and the engine, which runs direct simulations, see [Engine](/for_developers/backend/engine/) |
+| `yaptide_helper_worker` | `Dockerfile-helper-worker` | — | Batch job submission via Celery |
 | `nginx` | `Dockerfile-nginx` | 5000, 8443 | Reverse proxy with TLS termination |
 
 ### Flask Server
@@ -52,6 +52,32 @@ progress finish during a redeploy.
 Nginx resolves `yaptide_flask` through Docker's DNS on each request (cached for 10 s), so a restarted Flask
 container is reached at its new address without reloading nginx.
 
+### Simulation Worker
+
+The `yaptide_simulation_worker` container starts `run_simulation_worker.sh`, which:
+
+1. Downloads the simulator binaries into the `simulators` volume (see
+   [Simulator Management](/for_developers/backend/simulator-management/)).
+2. Removes working directories and Ray logs left by the previous run.
+3. Starts a Ray head node in the background with `RAY_NUM_CPUS` CPUs (default `MAX_CORES`, at least 1), a 512 MB
+   object store, no dashboard and token authentication.
+4. Runs the engine in the foreground. When the engine stops, the container stops and is restarted
+   (`restart: unless-stopped`).
+
+The service needs, all set in `docker-compose.yml`:
+
+- `init: true`: an init process reaps the Ray processes the engine does not wait for.
+- `shm_size: 1gb`: Ray's object store lives in `/dev/shm`. It carries only the simulation input; results go through
+  the bucket.
+- `FLASK_SQLALCHEMY_DATABASE_URI`: the engine works in the same database as Flask. It waits for `yaptide_flask` to be
+  healthy, which means the schema is prepared.
+- `RESULTS_S3_*`: the same bucket and keys as Flask; tasks put their result archives under `work/` and the merge
+  writes the pages.
+- `RAY_AUTH_MODE=token`: Ray's ports are reachable from the other containers of the project, so Ray always requires
+  a token: `RAY_AUTH_TOKEN` from `.env` when set, otherwise one generated at start.
+
+Its health check asks Ray's GCS (`ray health-check`) and checks that the raylet process runs, every 30 s.
+
 ### Result Storage
 
 Result pages live in the `yaptide-results` bucket of the `garage` service (single node, configured by `garage.toml`),
@@ -65,11 +91,13 @@ echo "GARAGE_RPC_SECRET=$(openssl rand -hex 32)" >> .env
 ```
 
 Keep them: the key pair is fixed after the first start, and a new secret for the same key id stops Garage from
-starting. Garage publishes no port. Flask reaches it inside the compose network (`http://garage:3900`), and the
+starting. Garage publishes no port. Flask and the simulation worker reach it inside the compose network
+(`http://garage:3900`), and the
 browser reaches it through nginx at `/yaptide-results/` (GET only) with links that Flask signs for
 `BACKEND_EXTERNAL_URL`. That variable must therefore be the address the browser reaches nginx at.
 
-To keep the pages on another S3 server (e.g. Cyfronet's) instead, override Flask's `RESULTS_S3_*` settings, see
+To keep the pages on another S3 server (e.g. Cyfronet's) instead, override the `RESULTS_S3_*` settings of both
+Flask and the simulation worker, see
 [External S3](/for_developers/backend/result-storage/#external-s3).
 
 ### Exposed Ports
@@ -158,11 +186,13 @@ Set these in a `.env` file in the `yaptide/` root or pass them via Docker:
 | Variable | Default | Description |
 |---|---|---|
 | `FLASK_SQLALCHEMY_DATABASE_URI` | (derived) | Full PostgreSQL connection string |
-| `CELERY_BROKER_URL` | `redis://redis:6379/0` | Redis broker URL |
-| `CELERY_RESULT_BACKEND` | `redis://redis:6379/0` | Redis result backend |
-| `BACKEND_INTERNAL_URL` | `http://yaptide_flask:6000` | Internal URL for worker → Flask |
+| `CELERY_BROKER_URL` | `redis://redis:6379/0` | Redis broker URL (Flask, helper worker) |
+| `CELERY_RESULT_BACKEND` | `redis://redis:6379/0` | Redis result backend (Flask, helper worker) |
+| `BACKEND_INTERNAL_URL` | `http://yaptide_flask:6000` | Internal URL for helper worker → Flask |
 | `BACKEND_EXTERNAL_URL` | `https://localhost:8443` | Public-facing URL; signed links to result pages point here |
-| `MAX_CORES` | (all) | CPU limit for simulation worker |
+| `MAX_CORES` | (all) | CPU limit of the simulation worker container |
+| `RAY_NUM_CPUS` | `MAX_CORES` | Simulation tasks run at once |
+| `RAY_AUTH_TOKEN` | (generated at start) | Optional fixed token for Ray |
 | `LOG_LEVEL_ROOT` | `INFO` | Logging verbosity |
 | `YAPTIDE_TOKEN_SECRET` | (generated at start) | Secret for access tokens and simulation update keys, shared by all gunicorn workers |
 | `YAPTIDE_REFRESH_TOKEN_SECRET` | (generated at start) | Secret for refresh tokens, shared by all gunicorn workers |
@@ -177,11 +207,11 @@ Set these in a `.env` file in the `yaptide/` root or pass them via Docker:
 | `RESULTS_S3_SECRET_KEY` | (required) | Its secret, 64 hex characters |
 | `GARAGE_RPC_SECRET` | (required) | Garage's internal secret, 64 hex characters |
 | `RESULTS_S3_BUCKET` | `yaptide-results` | Set by `docker-compose.yml` |
-| `RESULTS_S3_ENDPOINT` | `http://garage:3900` | Set by `docker-compose.yml`; where Flask writes the pages |
+| `RESULTS_S3_ENDPOINT` | `http://garage:3900` | Set by `docker-compose.yml`; where Flask and the engine write the pages |
 | `RESULTS_S3_PUBLIC_ENDPOINT` | `BACKEND_EXTERNAL_URL` | Optional: another address for the browser's signed links |
 | `RESULTS_S3_REGION` | `garage` | Optional: the region of another S3 server, see [External S3](/for_developers/backend/result-storage/#external-s3) |
 
-Flask does not start without the bucket settings.
+Neither Flask nor the simulation worker starts without the bucket settings.
 
 ### Authentication
 

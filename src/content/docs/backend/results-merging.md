@@ -10,20 +10,25 @@ memory for reading them depends on the size of the largest estimator and not on 
 | Code | Role |
 |---|---|
 | `yaptide/batch/results_merger.py` | Reads the files, merges them and hands on the pages |
-| `merge_simulation_outputs` in `yaptide/utils/sim_utils.py` | Merges the tasks' directories into estimators for `POST /results` |
-| `run_single_simulation`, `merge_results` in `yaptide/celery/tasks.py` | Leave the files on disk, merge them and remove them |
+| `merge_simulation_outputs` in `yaptide/utils/sim_utils.py` | Merges the tasks' directories into estimators, each page handed to a store function |
+| `pack_results`, `merge_stored`, `merge_and_store` in `yaptide/engine/simulation.py` | Pack a task's files into an archive in the bucket; fetch, unpack and merge them, store the pages |
 
 ## From the tasks to the merge
 
-1. A task works in a directory `yaptide_task_*` under the worker's temporary directory. When its simulator has written
-   result files, the directory stays and the task returns its path.
-2. `merge_results` merges the files in these directories, removes the directories and sends the pages as JSON to
-   `POST /results`.
+1. A task works in a directory `yaptide_task_<simulation>_<task>` under the worker's temporary directory. When its
+   simulator has written result files, the task packs them into one zstd compressed tar archive, puts it in the
+   results bucket under `work/<simulation>/task_<task>.tar.zst` and removes its directory.
+2. The engine's merge task (`merge_and_store`) fetches the archives and unpacks them into a temporary directory, four
+   at a time. It accepts only result files directly in an archive, at most 10,000 per archive.
+3. It merges the files as below and hands every merged page to `PageWriter`, which writes it to the bucket as a Zarr
+   array at once; the estimators then point at the stored pages, and the simulation is marked `COMPLETED`.
+4. The engine removes the archives under `work/<simulation>/`.
 
-The tasks and the merge have to see the same file system: run one simulation worker, or workers sharing `TMPDIR`.
+Since the task results pass through the bucket, the tasks and the merge need not share a file system. Archives left
+behind (a crash, a failed removal) expire after 2 days by the bucket's lifecycle rule, and the engine's hourly sweep
+removes those of deleted simulations. Working directories left by a stopped worker are removed when it starts again.
 
-A directory whose merge never ran (the simulation was cancelled, or the worker killed) stays behind. Each starting task
-removes the ones nobody wrote to for a week.
+HPC jobs merge on the cluster (`results_merger.py` as a script, below) and send the pages to `POST /results`.
 
 ## Reading the files
 
@@ -58,10 +63,10 @@ the tasks; the pages hold only the merged values for now, and the variance is no
 |---|---|
 | A task left no result files | It is left out; the weights count only the tasks merged |
 | Every task left no result files | The simulation fails |
-| A result file is cut short, gone or has other than the bins it declares (`ResultFileError`), or a task's directory is missing | The simulation fails; no results of only some tasks are stored |
+| A result file is cut short, gone or has other than the bins it declares (`ResultFileError`), or a task's archive is missing or damaged | The simulation fails; no results of only some tasks are stored |
 
-The merge ends by marking the simulation `FAILED`, so it does not stay in `MERGING_RUNNING`. The reason is in the
-simulation worker's log.
+The engine then marks the simulation `FAILED`, so it does not stay in `MERGING_RUNNING`, and pages the merge already
+wrote are deleted. The reason is in the simulation worker's log.
 
 ## As a script
 

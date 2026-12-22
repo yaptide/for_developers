@@ -1,11 +1,11 @@
 ---
-title: Docker Setup — Celery Workers
-description: Run the full YAPTIDE backend with Celery workers in Docker containers for integration testing and development.
+title: Docker Setup — Full Stack (Ray engine)
+description: Run the full YAPTIDE backend, with the Ray engine for direct simulations, in Docker containers for integration testing and development.
 ---
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-This guide covers the **development** Docker setup — you get a production-like environment without manually managing Redis, PostgreSQL, and worker processes.
+This guide covers the **development** Docker setup — you get a production-like environment without manually managing Redis, PostgreSQL, Garage, Ray and worker processes.
 
 ## When to use this setup
 
@@ -168,9 +168,9 @@ Or use a GUI tool like DataGrip or pgAdmin.
 | `yaptide_garage`            | 3900 (internal)           | Results bucket (S3) |
 | `yaptide_flask`             | 6000 (internal)           | Flask API        |
 | `yaptide_postgresql`        | 5432                      | Database         |
-| `yaptide_redis`             | 6379 (internal)           | Celery broker    |
-| `yaptide_simulation_worker` | —                         | Runs simulations |
-| `yaptide_helper_worker`     | —                         | Post-processing  |
+| `yaptide_redis`             | 6379 (internal)           | Celery broker (HPC submits) |
+| `yaptide_simulation_worker` | —                         | Ray + the engine: runs direct simulations |
+| `yaptide_helper_worker`     | —                         | HPC job submission |
 
 Check container health:
 ```bash

@@ -30,23 +30,28 @@ YAPTIDE is composed of **three repositories** that work together to provide a co
 │                          ├──── /yaptide-results/ ───┐   │
 │                  ┌───────┴───────┐                  ▼   │
 │                  │  Flask API    │ :6000    ┌──────────┐│
-│                  └───┬───────┬──┘    ──────▶│  Garage  ││
-│                      │       │              │ (S3, the ││
-│           ┌──────────┤       ├──────────┐   │  pages)  ││
-│           ▼          ▼       ▼          ▼   └──────────┘│
-│     ┌──────────┐ ┌───────┐ ┌─────────────────────┐      │
-│     │  Redis   │ │ PgSQL │ │   Celery Workers    │      │
-│     │ (broker) │ │  (DB) │ │                     │      │
-│     └──────────┘ └───────┘ │  simulation_worker  │      │
-│                            │  helper_worker      │      │
-│                            └────────┬────────────┘      │
-│                                     │                   │
-│                            ┌────────┴────────────┐      │
-│                            │  Simulator Binaries │      │
-│                            │  SHIELD-HIT12A      │      │
-│                            │  FLUKA              │      │
-│                            │  TOPAS              │      │
-│                            └─────────────────────┘      │
+│                  └──┬────┬────┬──┘   ──────▶│  Garage  ││
+│                     │    │    │             │ (S3, the ││
+│           ┌─────────┘    │    └─────┐       │  pages)  ││
+│           ▼              ▼          ▼       └────▲─────┘│
+│     ┌──────────┐   ┌──────────┐ ┌──────────────┐ │      │
+│     │  Redis   │   │  PgSQL   │ │ helper_worker│ │      │
+│     │ (broker) │   │   (DB)   │ │ (Celery, HPC)│ │      │
+│     └──────────┘   └────▲─────┘ └──────────────┘ │      │
+│                         │ state, progress  pages,│      │
+│                         │ estimators   task data │      │
+│                  ┌──────┴────────────────────────┴─┐    │
+│                  │  simulation_worker              │    │
+│                  │  Engine + single-node Ray       │    │
+│                  │  run_task × N → merge_task      │    │
+│                  └──────┬──────────────────────────┘    │
+│                         │                               │
+│                ┌────────┴────────────┐                  │
+│                │  Simulator Binaries │                  │
+│                │  SHIELD-HIT12A      │                  │
+│                │  FLUKA              │                  │
+│                │  TOPAS              │                  │
+│                └─────────────────────┘                  │
 │                                                         │
 │                   Backend Server                        │
 └─────────────────────────────────────────────────────────┘
@@ -63,14 +68,19 @@ YAPTIDE is composed of **three repositories** that work together to provide a co
 
 ### Backend (`yaptide` repository)
 
-The backend is a **Flask** API server with **Celery** for async task execution, **PostgreSQL** for persistence and
-an S3 bucket (**Garage**) for result pages.
+The backend is a **Flask** API server, an **engine on Ray** that runs direct simulations, **Celery** for HPC
+submissions, **PostgreSQL** for persistence and an S3 bucket (**Garage**) for result pages.
 
-- **REST API** — Handles authentication, job submission, status polling, and result retrieval.
-- **Simulation Worker** — Celery worker that runs simulator binaries (SHIELD-HIT12A, FLUKA) in temporary directories, monitors progress, and posts updates back to Flask.
-- **Helper Worker** — Celery worker for HPC batch job submission via SSH (PLGrid/Slurm) and cleanup tasks.
-- **Garage** — S3-compatible object storage holding the result pages as Zarr arrays; Flask writes them, the browser
-  reads them with signed links. See [Result Storage](/for_developers/backend/result-storage/).
+- **REST API** — Handles authentication, job submission, status polling, and result retrieval. For a direct
+  simulation it only stores the simulation as `PENDING` (and flips it to `CANCELED` on a cancel).
+- **Simulation Worker** — One long-lived **engine** process next to a single-node **Ray** cluster. It finds pending
+  and cancelled simulations in the database, runs each task as a Ray task (the simulator binary in a working
+  directory of its own), saves the progress, merges the results and writes the pages to Garage itself. See
+  [Engine](/for_developers/backend/engine/).
+- **Helper Worker** — Celery worker for HPC batch job submission via SSH (PLGrid/Slurm), with Redis as its broker.
+- **Garage** — S3-compatible object storage holding the result pages as Zarr arrays, and for a short time the task
+  results a merge reads. The engine (direct) and Flask (HPC) write the pages, the browser reads them with signed
+  links. See [Result Storage](/for_developers/backend/result-storage/).
 - **Nginx** — Reverse proxy with TLS termination; passes `/yaptide-results/` to Garage.
 
 ### UI (`ui` repository)
@@ -96,7 +106,7 @@ YAPTIDE supports three ways to run a simulation:
 
 | Path | Engine | Where it Runs | How it Works |
 |---|---|---|---|
-| **Direct (Celery)** | SHIELD-HIT12A, FLUKA | Backend server | Celery chord: N parallel tasks → merge results |
+| **Direct (engine on Ray)** | SHIELD-HIT12A, FLUKA | Backend server | Engine picks up the `PENDING` simulation: N Ray tasks → one merge task → pages in Garage |
 | **Batch (Slurm)** | SHIELD-HIT12A, FLUKA | HPC cluster (PLGrid) | SSH → Slurm array job → watcher script → callbacks |
 | **Local (Wasm)** | Geant4 | User's browser | Geant4 compiled to WebAssembly, no server needed |
 
@@ -130,7 +140,9 @@ See [Project JSON Schema](/for_developers/architecture/project-json-schema/) for
 | 3D rendering | Three.js |
 | UI components | MUI |
 | Backend framework | Flask |
-| Task queue | Celery, Redis |
+| Direct simulation execution | Ray (single-node cluster in the simulation worker) |
+| Task queue (HPC submits) | Celery, Redis |
+| Result storage | Garage (S3), Zarr |
 | Database | PostgreSQL, SQLAlchemy |
 | Auth | JWT, Keycloak OIDC |
 | Converter | Python |

@@ -1,11 +1,17 @@
 ---
-title: Local Setup — Celery Workers
-description: Run the YAPTIDE backend locally with Celery workers for SHIELD-HIT12A and FLUKA simulations.
+title: Local Setup — Full Stack (Ray engine)
+description: Run the YAPTIDE backend locally with the Ray engine for SHIELD-HIT12A and FLUKA simulations.
 ---
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-This guide covers a full local setup — Flask API, Redis, Celery simulation worker, Celery helper worker, and the frontend.
+This guide covers a full local setup — Flask API, the engine on a local Ray cluster (runs direct simulations), Redis
+and the Celery helper worker (HPC submits), and the frontend.
+
+:::note
+The engine is developed and tested on Linux: cancelling a task kills the simulator's POSIX process group. On Windows,
+run the backend under WSL or use the [Docker setup](/for_developers/docker-setup/docker-celery/).
+:::
 
 ## When to use this setup
 
@@ -24,18 +30,18 @@ is simpler — no dependency management and easier teardown.
 
 You need **three terminals** for the backend, plus one for the frontend:
 
-| Terminal | What runs                |
-| -------- | ------------------------ |
-| 1        | Celery simulation worker |
-| 2        | Celery helper worker     |
-| 3        | Flask API                |
-| 4        | Frontend dev server      |
+| Terminal | What runs                                   |
+| -------- | ------------------------------------------- |
+| 1        | Ray head node, then the engine              |
+| 2        | Celery helper worker (only needed for HPC)  |
+| 3        | Flask API                                   |
+| 4        | Frontend dev server                         |
 
 ## Prerequisites
 
-- **Python 3.10+** with [Poetry](https://python-poetry.org/docs/) installed
+- **Python 3.11–3.13** with [Poetry](https://python-poetry.org/docs/) installed
 - **Node.js 24.x or >=26 (even-numbered major versions only; odd majors like 25 are not supported)** with npm. The default version is pinned in `.nvmrc` in the `ui` repo.
-- **Docker** (for Redis)
+- **Docker** (for Redis and the results bucket)
 - **Git**
 
 ## Backend setup
@@ -113,8 +119,8 @@ The free demo binary is sufficient for development and testing. The full license
 
 ### 3. Start Redis and the results bucket
 
-Redis is the message broker between Flask and the Celery workers.
-The simplest approach is a Docker container:
+Redis is the message broker between Flask and the Celery helper worker, which submits HPC jobs. Direct simulations do
+not use it, but Flask connects to it at start. The simplest approach is a Docker container:
 
 ```bash
 docker run --detach --publish 6379:6379 --name yaptide_redis_local redis:7-alpine
@@ -147,36 +153,71 @@ origin (once, after the first start):
 poetry run python -c "import boto3; boto3.client('s3', endpoint_url='http://127.0.0.1:3900', region_name='garage', aws_access_key_id='GK0123456789abcdef01234567', aws_secret_access_key='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef').put_bucket_cors(Bucket='yaptide-results', CORSConfiguration={'CORSRules': [{'AllowedOrigins': ['http://localhost:3000', 'http://127.0.0.1:3000'], 'AllowedMethods': ['GET'], 'AllowedHeaders': ['*'], 'ExposeHeaders': ['Content-Length', 'Content-Encoding']}]})"
 ```
 
-### 4. Start the Celery simulation worker
+### 4. Prepare the database
 
-This worker picks up simulation jobs from the queue and runs the simulator. It needs access to the simulator binaries (the `bin` directory from step 2).
+Flask, the engine and the user commands expect the tables to exist; neither Flask nor the engine creates them. Create
+them once, from the `yaptide/` directory, with the same database and bucket settings Flask uses (the app does not start
+without the bucket settings):
 
 <Tabs syncKey="os">
 <TabItem label="Linux">
 
 ```bash
-PATH=$PATH:bin BACKEND_INTERNAL_URL=http://127.0.0.1:5000 CELERY_BROKER_URL=redis://127.0.0.1:6379/0 CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/0 poetry run celery --app yaptide.celery.simulation_worker worker --events -P eventlet --hostname yaptide-simulation-worker --queues simulations --loglevel=debug
+RESULTS_S3_BUCKET=yaptide-results RESULTS_S3_ENDPOINT=http://127.0.0.1:3900 RESULTS_S3_ACCESS_KEY=GK0123456789abcdef01234567 RESULTS_S3_SECRET_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef FLASK_SQLALCHEMY_DATABASE_URI="sqlite:///db.sqlite" poetry run flask --app yaptide.application prepare-db
 ```
 
 </TabItem>
 <TabItem label="Windows (PowerShell)">
 
 ```powershell
-$Env:PATH += ";" + (Join-Path -Path (Get-Location) -ChildPath "bin"); $env:BACKEND_INTERNAL_URL="http://127.0.0.1:5000"; $env:CELERY_BROKER_URL="redis://127.0.0.1:6379/0"; $env:CELERY_RESULT_BACKEND="redis://127.0.0.1:6379/0"; poetry run celery --app yaptide.celery.simulation_worker worker --events -P eventlet --hostname yaptide-simulation-worker --queues simulations --loglevel=debug
+$env:RESULTS_S3_BUCKET="yaptide-results"; $env:RESULTS_S3_ENDPOINT="http://127.0.0.1:3900"; $env:RESULTS_S3_ACCESS_KEY="GK0123456789abcdef01234567"; $env:RESULTS_S3_SECRET_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; $env:FLASK_SQLALCHEMY_DATABASE_URI="sqlite:///db.sqlite"; poetry run flask --app yaptide.application prepare-db
 ```
 
 </TabItem>
 </Tabs>
 
+Flask keeps a relative SQLite path in its `instance/` folder, so this creates `instance/db.sqlite`. Run it again after
+pulling changes that add migrations: it applies the ones the database lacks.
+
+### 5. Start Ray and the engine
+
+The engine runs direct simulations: it finds `PENDING` simulations in the database Flask writes to, runs their tasks
+on a local Ray cluster and writes the result pages to the bucket. It needs the simulator binaries (the `bin` directory
+from step 2) on the `PATH`, the same database as Flask and the bucket settings.
+
+Start a single-node Ray cluster (4 CPUs here: at most 4 tasks run at once), then the engine, from the `yaptide/`
+directory, once the database is prepared (step 4): on missing tables the engine keeps failing and gives up after a
+minute.
+
+```bash
+export PATH=$PATH:$PWD/bin PYTHONPATH=$PWD FLASK_SQLALCHEMY_DATABASE_URI="sqlite:///db.sqlite" RESULTS_S3_BUCKET=yaptide-results RESULTS_S3_ENDPOINT=http://127.0.0.1:3900 RESULTS_S3_ACCESS_KEY=GK0123456789abcdef01234567 RESULTS_S3_SECRET_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+poetry run ray get-auth-token --generate
+poetry run ray start --head --port=6380 --num-cpus=4 --include-dashboard=false --disable-usage-stats
+poetry run python -c "from yaptide.engine.engine import main; main()"
+```
+
 **Why these variables?**
 
-- `PATH` — so the worker can find the SHIELD-HIT12A binary in `bin/`
-- `BACKEND_INTERNAL_URL` — the worker reports progress back to Flask at this address
-- `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` — connect to Redis for task dispatch and result storage
+- `PATH` — so the tasks find the SHIELD-HIT12A binary in `bin/`; the Ray workers inherit the environment `ray start`
+  ran with
+- `PYTHONPATH` — the Ray workers import `yaptide` from the checkout
+- `FLASK_SQLALCHEMY_DATABASE_URI` — the same database as Flask (step 7); the engine reads and writes it directly
+- `RESULTS_S3_*` — the bucket from step 3: tasks store their result archives under `work/`, the merge writes the pages
 
-### 5. Start the Celery helper worker
+**Why these `ray` options?**
 
-The helper worker handles post-processing tasks (collecting results, cleanup). Open a second backend terminal and go to the `yaptide/` directory. Run:
+- `get-auth-token --generate` — Ray requires a token by default; this one is saved to `~/.ray/auth_token`, where
+  `ray start` and the engine find it. Run it once per machine.
+- `--port=6380` — Ray's head listens on 6379 by default, which the Redis container from step 3 already uses. The
+  engine connects with `ray.init(address="auto")`, which finds the local cluster on any port. (The Docker deployment
+  keeps 6379, as Ray and Redis run in separate containers there.)
+
+Stop the engine with Ctrl+C and Ray with `poetry run ray stop`. Simulations running when the engine stops are marked
+`FAILED` on its next start. See [Engine](/for_developers/backend/engine/).
+
+### 6. Start the Celery helper worker (optional, HPC)
+
+The helper worker submits batch jobs to HPC clusters; direct simulations do not need it. Open a second backend terminal and go to the `yaptide/` directory. Run:
 
 <Tabs syncKey="os">
 <TabItem label="Linux">
@@ -195,7 +236,7 @@ $env:FLASK_SQLALCHEMY_DATABASE_URI="sqlite:///db.sqlite"; $env:BACKEND_INTERNAL_
 </TabItem>
 </Tabs>
 
-### 6. Start the Flask API
+### 7. Start the Flask API
 
 Open a third backend terminal and go to the `yaptide/` directory. Run:
 
@@ -222,13 +263,13 @@ the browser links signed for `RESULTS_S3_PUBLIC_ENDPOINT`; it does not start wit
 
 **Why `FLASK_USE_CORS=True`?** During development, the frontend runs on `localhost:3000` and the backend on `localhost:5000`. Without CORS enabled, the browser blocks cross-origin requests.
 
-This creates `db.sqlite` inside `./instance/` (default [Flask instance folder](https://flask.palletsprojects.com/en/3.0.x/config/#instance-folders)).
+Flask uses `instance/db.sqlite`, the database prepared in step 4 (`sqlite:///db.sqlite` is relative to the [Flask instance folder](https://flask.palletsprojects.com/en/3.0.x/config/#instance-folders)).
 
 `--debug` flag enables Flask debug messages and auto-reload on code changes.
 
 `FLASK_SQLALCHEMY_ECHO=True` enables SQL query logging for debugging database interactions.
 
-### 7. Create a user
+### 8. Create a user
 
 Before logging in from the frontend, you need to create a user in the database. Open the 4th terminal and go to the `yaptide/` directory. Run:
 
