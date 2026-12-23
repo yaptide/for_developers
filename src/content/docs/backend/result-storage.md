@@ -188,10 +188,13 @@ UI as the page itself, as before.
 
 ## Deleting
 
-Deleting a simulation (`DELETE /user/simulations`) removes it from the database first, then every object under
-`simulations/<id>/` in the request, listed and deleted 500 keys per request with a patient client (2 minutes per
-request, 5 attempts). A failure is logged and leaves objects no page points at; the simulation is gone either way.
-`db_manage remove-simulation` removes the objects too.
+Deleting a simulation (`DELETE /user/simulations`) removes only its rows from the database. The database records the
+simulation in `"DeletedSimulation"` and sends the engine a `DELETED` event, and the engine's `StorageCleaner` removes every object under `simulations/<id>/` and the
+simulation's task archives, listed and deleted 500 keys per request with a patient client (2 minutes per request,
+5 attempts), after checking that the simulation is gone from the database
+([Engine](/for_developers/backend/engine/#storage-cleanup)). This holds for simulations of every platform. The row in
+`"DeletedSimulation"` is cleared only after a successful removal, so a failed one, or a delete while the engine is
+down, is removed later (the next sweep, or within the hour). `db_manage remove-simulation` removes the objects itself.
 
 ## Pages Stored Before the Bucket
 

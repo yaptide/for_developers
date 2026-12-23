@@ -7,7 +7,7 @@ YAPTIDE supports two execution backends: **direct** (the engine on Ray, on the s
 
 ## Submit Direct Job
 
-Run a simulation on the server. Flask stores it as `PENDING` and returns; the engine in the simulation worker starts it within half a second.
+Run a simulation on the server. Flask stores it as `PENDING` and returns; the commit notifies the engine in the simulation worker, which starts it at once.
 
 ```http
 POST /jobs/direct
@@ -96,7 +96,7 @@ Cookie: access_token=<jwt>
 }
 ```
 
-Sets the simulation to `CANCELED`; the engine stops its running tasks and simulators at its next sweep (within half a second).
+Sets the simulation to `CANCELED`; the commit notifies the engine, which stops its running tasks and simulators at once.
 
 ---
 

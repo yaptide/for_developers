@@ -179,6 +179,19 @@ the table has rows: `db_manage move-pages-to-postgres` brings the pages back fir
 | `id` | Integer (PK) | |
 | `cluster_name` | String | e.g., `"ares"`, `"prometheus"` |
 
+### Deleted Simulation Table
+
+**`DeletedSimulation`** — deleted simulations whose objects in storage the engine has not removed yet. The database
+fills it itself, in the transaction of the delete: on PostgreSQL the function `notify_engine()` of the trigger
+`simulation_engine_events`, on SQLite the trigger `simulation_deleted`. The engine clears a row once the
+`StorageCleaner` has removed the simulation's objects, and requests a failed removal again
+([Engine → Storage Cleanup](/for_developers/backend/engine/#storage-cleanup)). No foreign key: the simulation is gone.
+
+| Column | Type | Description |
+|---|---|---|
+| `simulation_id` | Integer (PK) | Id of the deleted simulation |
+| `deleted_at` | DateTime (timezone) | When it was deleted (`now()`) |
+
 ## Data Compression
 
 Result pages are not in the database: they are Zarr arrays in the results bucket, each chunk compressed with zstd
@@ -207,7 +220,9 @@ The database is brought to the current models when the Flask container starts, b
 
 - A database with an `alembic_version` table is upgraded to the latest revision (`flask db upgrade`).
 - A database without it (a new one, or one whose tables were only ever created from the models) gets the missing
-  tables from the models and is stamped with the latest revision, so later migrations apply to it.
+  tables from the models and is stamped with the latest revision, so later migrations apply to it. It also gets the triggers
+  that record deletes and, on PostgreSQL, send the engine its events
+  ([Database Events](/for_developers/backend/engine/#database-events)), also for tables that already existed.
 
 The application never creates tables on import. The same step can be run by hand, e.g. for local development:
 
@@ -251,6 +266,13 @@ deploying the previous version:
 ```bash
 docker compose exec yaptide_flask flask --app yaptide.application db downgrade
 ```
+
+### PostgreSQL Version
+
+The `postgresql` service runs `postgres:19-alpine` with its data in the volume `postgres` at `/var/lib/postgresql`.
+A major PostgreSQL upgrade is not an Alembic migration: the data files have to be dumped and restored. For a
+deployment that still has its PostgreSQL 16 data in the volume `data`, `scripts/upgrade_postgres.sh` does this (see
+[Docker Deployment → Upgrading PostgreSQL](/for_developers/backend/docker-deployment/#upgrading-postgresql)).
 
 ### Testing Migrations
 

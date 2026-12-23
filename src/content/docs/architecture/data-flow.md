@@ -69,8 +69,9 @@ POST /jobs/direct
 
 1. Flask stores a `CelerySimulationModel` row in state `PENDING`, its N `CeleryTaskModel` rows and the input in one
    commit, and returns. Nothing is queued: Flask does not talk to the simulation worker.
-2. The **engine** in the simulation worker sweeps the database every 0.5 s. It finds the `PENDING` simulation and
-   submits N `run_task` Ray tasks, one CPU each; Ray runs as many at once as the worker has CPUs.
+2. The commit sends a `PENDING` notification from Postgres to the **engine** in the simulation worker, which
+   submits N `run_task` Ray tasks, one CPU each; Ray runs as many at once as the worker has CPUs
+   ([Database Events](/for_developers/backend/engine/#database-events)).
 3. Each task:
    - Writes input files to a working directory of its own
    - Spawns the simulator binary as a subprocess in its own process group
@@ -88,8 +89,12 @@ POST /jobs/direct
    - The engine then removes the task archives under `work/<simulation>/`.
 5. Job state transitions: `PENDING → RUNNING → MERGING_QUEUED → MERGING_RUNNING → COMPLETED`
 
-**Cancel**: `DELETE /jobs/direct` only sets the state to `CANCELED`; the next sweep stops the simulation's Ray tasks
-and their simulators. See [Engine](/for_developers/backend/engine/).
+**Cancel**: `DELETE /jobs/direct` only sets the state to `CANCELED`; the commit notifies the engine, which stops
+the simulation's Ray tasks and their simulators. See [Engine](/for_developers/backend/engine/#cancel-and-delete).
+
+**Delete**: `DELETE /user/simulations` removes the simulation's rows; the database records the delete in
+`"DeletedSimulation"` and notifies the engine, which removes its objects in the results bucket, result pages included,
+and then clears the record.
 
 **Polling**: The UI polls `GET /jobs/direct?job_id=<id>` at intervals; the state and progress come from the task
 rows the engine writes.
