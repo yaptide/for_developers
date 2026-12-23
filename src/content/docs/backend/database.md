@@ -255,6 +255,13 @@ deploying the previous version:
 docker compose exec yaptide_flask flask --app yaptide.application db downgrade
 ```
 
+### PostgreSQL Version
+
+The `postgresql` service runs `postgres:19-alpine` with its data in the volume `postgres` at `/var/lib/postgresql`.
+A major PostgreSQL upgrade is not an Alembic migration: the data files have to be dumped and restored. For a
+deployment that still has its PostgreSQL 16 data in the volume `data`, `scripts/upgrade_postgres.sh` does this (see
+[Docker Deployment → Upgrading PostgreSQL](/for_developers/backend/docker-deployment/#upgrading-postgresql)).
+
 ### Testing Migrations
 
 `tests/test_migrations.py` runs every migration up and down on an empty PostgreSQL database and checks that the data

@@ -162,7 +162,7 @@ trigger to a database created from the models, and that the listener sweeps afte
 connection is killed. Each test leaves the database empty.
 
 ```bash
-docker run -d --rm --name yaptide-test-pg -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=migrations -p 55432:5432 postgres:16-alpine
+docker run -d --rm --name yaptide-test-pg -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=migrations -p 55432:5432 postgres:19-alpine
 TEST_DATABASE_URI=postgresql+psycopg://postgres:pw@localhost:55432/migrations poetry run pytest tests/test_migrations.py tests/test_engine_events.py
 docker stop yaptide-test-pg
 ```
