@@ -45,18 +45,19 @@ The engine handles one thing at a time from a single queue. Two sources put even
 
 - **Postgres**, through the [listener](#database-events): a direct simulation stored or set `PENDING`, a direct
   simulation set `CANCELED`, and a simulation of any platform deleted.
-- **Ray**: a task or merge finished, a task reported a new state.
+- **Ray**: a task or merge finished, a task reported a new state, the `StorageCleaner` ended a removal.
 
 | When | Step | What it does |
 |---|---|---|
 | `PENDING` event | **Start** | Starts the simulation if it is still `PENDING` and not already running |
 | `CANCELED` event | **Stop** | Stops the simulation's tasks or merge ([Cancel and Delete](#cancel-and-delete)) |
-| `DELETED` event | **Stop and remove** | The same, then has the `StorageCleaner` remove the simulation's objects in storage, result pages included |
+| `DELETED` event | **Stop and remove** | The same, then has the `StorageCleaner` remove the objects of every simulation in `"DeletedSimulation"`, result pages included |
+| removal ended (`REMOVED`) | **Forget** | Clears the simulation's row in `"DeletedSimulation"`; after a failed removal the row stays and the removal is tried again |
 | task or merge finished | **Collect** | Takes the finished task results, starts the merge, finishes the simulation |
-| at start, after the listener (re)connects, after a failed step | **Sweep** | Stops simulations cancelled or deleted in the database, starts `PENDING` ones, takes finished task results |
+| at start, after the listener (re)connects, after a failed step | **Sweep** | Stops simulations cancelled or deleted in the database, starts `PENDING` ones, takes finished task results, removes the objects of the simulations in `"DeletedSimulation"` |
 | 1 s (while something runs) | **Save progress** | Writes the task updates waiting in the `ProgressInbox` to the task rows in one bulk update; updates a failed save could not write go back to the inbox |
 | on a new task state | **Save progress** | The same at once (at most twice a second), so e.g. `RUNNING` shows without waiting |
-| 1 h | **Orphan sweep** | Has the `StorageCleaner` remove `work/` objects of simulations no longer in the database |
+| 1 h | **Orphan sweep** | Has the `StorageCleaner` remove `work/` objects of simulations no longer in the database, and tries again the removals of `"DeletedSimulation"` that failed |
 
 A failing step is logged and followed by one sweep before the next event, which catches what the step missed. While the database is out of reach the engine waits for it,
 however long, with growing pauses (1 s, doubling up to 30 s); the tasks keep running on Ray meanwhile, and what
@@ -101,11 +102,14 @@ unfinished tasks to `CANCELED`. The commit sends the `CANCELED` event; deleting 
   simulator's whole process group (`os.killpg`), including processes it started itself (e.g. FLUKA's);
 - removes the working directories and the task archives under `work/<simulation>/`.
 
-On `DELETED` the engine then hands the simulation to the `StorageCleaner`, which removes its result pages
+The delete also records the simulation in `"DeletedSimulation"` ([Database Events](#database-events)). On `DELETED`
+the engine hands every simulation recorded there to the `StorageCleaner`, which removes its result pages
 (`simulations/<id>/…`) as well ([Storage Cleanup](#storage-cleanup)). This also holds for HPC simulations, whose
-pages the engine removes although it does not run them. The delete request itself only removes the rows, and is
-refused while the simulation is pending, running or merging: a merge still running would write pages after the
-others were removed.
+pages the engine removes although it does not run them. The delete request itself only removes the rows. It is
+refused while the simulation is pending or running, and a direct simulation also while it is merging: the engine's
+merge would write pages after the others were removed. An HPC simulation that is merging can be deleted: a late
+upload of its collect job finds no simulation, and one stuck merging could not be cancelled when its cluster is out
+of reach.
 
 ## Database Events
 
@@ -116,14 +120,18 @@ covered (routes, `db_manage`, psql) and a rolled-back change sends nothing.
 | Change | Event |
 |---|---|
 | A direct simulation inserted, or its `job_state` set, to `PENDING` or `CANCELED` | `PENDING` or `CANCELED` |
-| A simulation of any platform deleted | `DELETED` |
+| A simulation of any platform deleted | `DELETED`, and its id recorded in `"DeletedSimulation"` |
 
 The payload is JSON: `{"simulation": <id>, "platform": "DIRECT" | "BATCH", "event": <event>}`. The states the
 engine writes itself (`RUNNING`, `MERGING_QUEUED`, `MERGING_RUNNING`, `COMPLETED`, `FAILED`), other columns, and
-`PENDING` or `CANCELED` of HPC simulations send nothing. The migration `7c4e1a9d2b6f` creates the function and the
-trigger; a database whose tables were only created from the models gets them from `prepare_database`
-([Migrations on Start](/for_developers/backend/database/#migrations-on-start)). SQLite has no notifications, so
-nothing is created there.
+`PENDING` or `CANCELED` of HPC simulations send nothing.
+
+The function writes the row in `"DeletedSimulation"` in the delete's own transaction, so every delete is recorded,
+whoever deletes and whether the engine runs or not; a rolled-back delete records nothing. The row stays until the
+`StorageCleaner` has removed the simulation's objects. The migration `7c4e1a9d2b6f` creates the table, the function
+and the trigger; a database whose tables were only created from the models gets them from `prepare_database`
+([Migrations on Start](/for_developers/backend/database/#migrations-on-start)). SQLite has no notifications: there a
+trigger of its own, `simulation_deleted`, only records the deletes, and the engine's sweeps remove them.
 
 The **listener** is a thread in the engine with a connection of its own (`listen_to` in
 `yaptide/persistence/database.py`): autocommit, `LISTEN yaptide_engine`, TCP keepalives (idle 30 s, interval 10 s,
@@ -133,9 +141,9 @@ a lost connection is opened again after 1 s. If the thread dies, the engine exit
 restarts the container, so the engine never runs without events. On SQLite (local development) the listener puts a
 sweep into the queue every 2 s instead.
 
-A `DELETED` event sent while the engine is down (a restart, a deploy) is lost. A sweep cannot see it, the row is
-gone; the hourly orphan sweep removes the simulation's `work/` objects but never its pages, which then stay in the
-bucket with nothing pointing at them.
+A `DELETED` event sent while the engine is down (a restart, a deploy), or one whose step fails, is not needed: the
+delete is recorded in `"DeletedSimulation"`, and the next sweep or `DELETED` event, or the hourly look, removes its
+objects.
 
 ## Recovery on Start
 
@@ -157,15 +165,18 @@ What tasks store under `work/` is removed by the engine when a simulation comple
 catch what is left (a crash, a failed removal, a simulation deleted while its tasks were storing):
 
 - The **`StorageCleaner`** actor removes the objects of simulations no longer in the database, one simulation at a
-  time, so the engine does not wait for it. The engine hands it the simulations of `DELETED` events (result pages
-  included) and those found by the hourly orphan sweep (`work/` objects only). The orphan sweep only considers ids
+  time, so the engine does not wait for it. The engine hands it the simulations recorded in `"DeletedSimulation"`
+  (result pages included), on every `DELETED` event, in every sweep and every hour, and those found by the hourly
+  orphan sweep (`work/` objects only). Each removal of a recorded simulation ends with a `REMOVED` event, and only a
+  successful one clears its row: a removal that failed, or was lost with the actor or the engine (a restart), is
+  requested again. The orphan sweep only considers ids
   below the newest simulation's, and the cleaner checks the database again before removing anything (the simulation
   must be gone and its id must not come again), so an engine given an empty database, or one restored from an older
   backup, does not empty the bucket.
 - The bucket's **lifecycle rule** expires everything under `work/` after 2 days.
 
-Result pages (`simulations/<id>/…`) are removed only on a `DELETED` event, never by a guess: neither the orphan sweep
-nor the lifecycle rule touches them ([Result Storage](/for_developers/backend/result-storage/#deleting)).
+Result pages (`simulations/<id>/…`) are removed only for a simulation recorded in `"DeletedSimulation"`, never by a
+guess: neither the orphan sweep nor the lifecycle rule touches them ([Result Storage](/for_developers/backend/result-storage/#deleting)).
 
 ## Configuration
 

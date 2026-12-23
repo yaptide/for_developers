@@ -92,8 +92,9 @@ POST /jobs/direct
 **Cancel**: `DELETE /jobs/direct` only sets the state to `CANCELED`; the commit notifies the engine, which stops
 the simulation's Ray tasks and their simulators. See [Engine](/for_developers/backend/engine/#cancel-and-delete).
 
-**Delete**: `DELETE /user/simulations` removes the simulation's rows; the commit notifies the engine, which removes
-its objects in the results bucket, result pages included.
+**Delete**: `DELETE /user/simulations` removes the simulation's rows; the database records the delete in
+`"DeletedSimulation"` and notifies the engine, which removes its objects in the results bucket, result pages included,
+and then clears the record.
 
 **Polling**: The UI polls `GET /jobs/direct?job_id=<id>` at intervals; the state and progress come from the task
 rows the engine writes.

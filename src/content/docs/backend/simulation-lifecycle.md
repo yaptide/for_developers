@@ -101,7 +101,7 @@ Engine, on the CANCELED event (at once):
 ```
 
 A simulation deleted from the database (`DELETED` event) is stopped the same way, then its result pages are removed
-too. A sweep at start and after the engine reconnects to the database catches changes made while it was not listening.
+too; the delete is recorded in `"DeletedSimulation"` until they are. A sweep at start and after the engine reconnects to the database catches changes made while it was not listening.
 
 ### Task Time Limit
 
