@@ -184,7 +184,9 @@ the table has rows: `db_manage move-pages-to-postgres` brings the pages back fir
 **`DeletedSimulation`** — deleted simulations whose objects in storage the engine has not removed yet. The database
 fills it itself, in the transaction of the delete: on PostgreSQL the function `notify_engine()` of the trigger
 `simulation_engine_events`, on SQLite the trigger `simulation_deleted`. The engine clears a row once the
-`StorageCleaner` has removed the simulation's objects, and requests a failed removal again
+`StorageCleaner` has removed the simulation's objects, and requests a failed removal again. When the cleaner keeps
+the objects because the id may come again (SQLite after the newest simulation was deleted, a database restored from
+an older backup), the row stays for a later look
 ([Engine → Storage Cleanup](/for_developers/backend/engine/#storage-cleanup)). No foreign key: the simulation is gone.
 
 | Column | Type | Description |

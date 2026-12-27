@@ -52,7 +52,7 @@ The engine handles one thing at a time from a single queue. Two sources put even
 | `PENDING` event | **Start** | Starts the simulation if it is still `PENDING` and not already running |
 | `CANCELED` event | **Stop** | Stops the simulation's tasks or merge ([Cancel and Delete](#cancel-and-delete)) |
 | `DELETED` event | **Stop and remove** | The same, then has the `StorageCleaner` remove the objects of every simulation in `"DeletedSimulation"`, result pages included |
-| removal ended (`REMOVED`) | **Forget** | Clears the simulation's row in `"DeletedSimulation"`; after a failed removal the row stays and the removal is tried again |
+| removal ended (`REMOVED`) | **Forget** | Clears the simulation's row in `"DeletedSimulation"`; after a failed removal, or one where the cleaner kept the objects because the id may come again, the row stays and the removal is tried again |
 | task or merge finished | **Collect** | Takes the finished task results, starts the merge, finishes the simulation |
 | at start, after the listener (re)connects, after a failed step | **Sweep** | Stops simulations cancelled or deleted in the database, starts `PENDING` ones, takes finished task results, removes the objects of the simulations in `"DeletedSimulation"` |
 | 1 s (while something runs) | **Save progress** | Writes the task updates waiting in the `ProgressInbox` to the task rows in one bulk update; updates a failed save could not write go back to the inbox |
@@ -168,8 +168,8 @@ catch what is left (a crash, a failed removal, a simulation deleted while its ta
   time, so the engine does not wait for it. The engine hands it the simulations recorded in `"DeletedSimulation"`
   (result pages included), on every `DELETED` event, in every sweep and every hour, and those found by the hourly
   orphan sweep (`work/` objects only). Each removal of a recorded simulation ends with a `REMOVED` event, and only a
-  successful one clears its row: a removal that failed, or was lost with the actor or the engine (a restart), is
-  requested again. The orphan sweep only considers ids
+  successful one clears its row: a removal that failed, was lost with the actor or the engine (a restart), or kept
+  the objects because the id may come again, is requested again. The orphan sweep only considers ids
   below the newest simulation's, and the cleaner checks the database again before removing anything (the simulation
   must be gone and its id must not come again), so an engine given an empty database, or one restored from an older
   backup, does not empty the bucket.
