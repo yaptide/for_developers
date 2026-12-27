@@ -44,7 +44,7 @@ Each job contains N tasks (one per parallel simulation run). Tasks have their ow
 ## Direct Execution (engine on Ray)
 
 Direct simulations are run by the engine in the simulation worker container. Flask only writes to the database; the
-engine finds what changed there by sweeping it every 0.5 s. See [Engine](/for_developers/backend/engine/) for the
+database notifies the engine of what changed there when the change commits. See [Engine](/for_developers/backend/engine/) for the
 engine itself.
 
 ### Submission
@@ -55,7 +55,7 @@ POST /jobs/direct
   → Create CelerySimulationModel (state: PENDING), N CeleryTaskModel rows (task_id 0…N-1, state: PENDING)
     and the InputModel, in one commit
   → Return { job_id }        # nothing is queued
-Engine, next sweep (≤ 0.5 s later):
+Engine, on the PENDING event (at once):
   → Submit run_task × N to Ray (num_cpus=1 each; Ray runs as many at once as the worker has CPUs)
 ```
 
@@ -95,12 +95,13 @@ has any, the merge fails, or the simulation was cancelled meanwhile, the job sta
 DELETE /jobs/direct?job_id=<id>
   → Set job state to CANCELED (row-locked: a state reached meanwhile is not overwritten)
   → Set its PENDING and RUNNING tasks to CANCELED
-Engine, next sweep (≤ 0.5 s later):
+Engine, on the CANCELED event (at once):
   → Cancel the simulation's Ray tasks; each task kills its simulator's process group
   → Remove the working directories and the task archives under work/<simulation>/
 ```
 
-A simulation deleted from the database is stopped the same way.
+A simulation deleted from the database (`DELETED` event) is stopped the same way, then its result pages are removed
+too; the delete is recorded in `"DeletedSimulation"` until they are. A sweep at start and after the engine reconnects to the database catches changes made while it was not listening.
 
 ### Task Time Limit
 

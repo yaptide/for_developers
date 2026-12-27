@@ -25,7 +25,7 @@ services:
 |---|---|---|---|
 | `garage` | `dxflrs/garage:v2.6.0` | 3900 (internal) | S3 object storage for result pages, bucket `yaptide-results`, persisted via named volumes |
 | `redis` | `redis:8-alpine` | 6379 (internal) | Celery message broker and result backend, for HPC submits |
-| `postgresql` | `postgres:16-alpine` | 5432 (internal) | Primary database, persisted via named volume |
+| `postgresql` | `postgres:19-alpine` | 5432 (internal) | Primary database, persisted via the named volume `postgres` |
 | `yaptide_flask` | `Dockerfile-flask` | 6000 (internal) | Flask API server under gunicorn, migrates the database on start |
 | `yaptide_simulation_worker` | `Dockerfile-simulation-worker` | — (Ray's ports stay inside the container network) | A single-node Ray cluster and the engine, which runs direct simulations, see [Engine](/for_developers/backend/engine/) |
 | `yaptide_helper_worker` | `Dockerfile-helper-worker` | — | Batch job submission via Celery |
@@ -252,13 +252,41 @@ For production, replace the self-signed certificates with real ones:
 
 ## Volume Persistence
 
-The PostgreSQL data is stored in a **named Docker volume** (`postgres_data`), and the result pages in two
+The PostgreSQL data is stored in a **named Docker volume** (`postgres`, mounted at `/var/lib/postgresql`; the image
+keeps the cluster in `19/docker` under it), and the result pages in two
 (`garage_meta`, `garage_data`). They survive `docker compose down` but are removed with `docker compose down -v`.
 
 > To completely reset the database and the results: `docker compose down -v && docker compose up --build -d`
 
 `scripts/backup.sh` ([Backups](/for_developers/backend/result-storage/#backups)) sends a `pg_dump` and a mirror of the bucket to a second S3
 server, and restores them.
+
+### Upgrading PostgreSQL
+
+A new major version of PostgreSQL can't read the data files of an older one. Deployments created before
+PostgreSQL 19 keep their PostgreSQL 16 data in the volume `data` (mounted at `/var/lib/postgresql/data`, with
+`PGDATA=/var/lib/postgresql/data/pgdata`). `scripts/upgrade_postgres.sh` moves that data into the volume `postgres`:
+
+```bash
+docker compose down              # stop the whole stack; volumes are kept
+scripts/upgrade_postgres.sh      # dump the old data, start the new postgresql service, restore, compare
+docker compose up -d             # start the rest of the stack
+```
+
+The script:
+
+1. Stops if the volume `postgres` or the container `yaptide_postgresql` exists already.
+2. Starts a temporary PostgreSQL 16 container (`OLD_POSTGRES_IMAGE`, default `postgres:16-alpine`) on the volume
+   `data` and dumps every database, role and setting with `pg_dumpall` into `postgres-16-<date>.sql` in the
+   repository folder.
+3. Starts the `postgresql` service of `docker-compose.yml` on the new volume and restores the dump into it.
+4. Counts the rows of every table in every database, before and after, and stops if any count differs. The counts
+   stay next to the dump as `postgres-16-<date>.sql.rows`.
+
+The script calls `docker compose` without `-f`, so it uses `docker-compose.yml` and `docker-compose.override.yml`
+(or `COMPOSE_FILE`), and it takes `POSTGRES_USER` from that configuration. The volume `data` is not changed: to go
+back, check out the previous version and run `docker compose up -d`, which uses it again. Once the new database
+works, the old volume can be removed with `docker volume rm <project>_data`.
 
 ## Container Images on GHCR
 
