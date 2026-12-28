@@ -131,7 +131,7 @@ self.postMessage({
 });
 ```
 
-The service updates the UI's progress bars using the same interface as the remote service.
+The service updates the UI's progress bars using the same interface as the remote service. `Geant4LocalWorkerSimulationService` tracks `numPrimaries` per `jobId`, populates `taskId`, `taskState`, `startTime`, and `endTime` in `getJobTasksStatus()`, and aligns `simulatedPrimaries` to `requestedPrimaries` once a job reaches `COMPLETED` so `taskTotals()` reports accurate finished-task and primary counts in both card and list views. It also caches `getJobStatus()` results only for terminal states (`COMPLETED`, `FAILED`, `CANCELED`).
 
 ## Result Format
 
@@ -168,15 +168,30 @@ This is rendered by the JSRoot integration in `JsRoot/`:
 
 ## Simulation Panel
 
-`WrapperApp/SimulationsPanel.tsx` shows a paginated table of all the current user's simulations:
+`WrapperApp/components/Simulation/SimulationPanel.tsx` displays the paginated simulations archive for both remote (`RemoteWorkerSimulationsGrid`) and local Geant4 (`Geant4LocalWorkerSimulationsGrid`) runs, sharing polling (`SimulationsGridHelpers.ts`), pagination/sorting (`SimulationPanelBar.tsx`), and modals.
+
+### View Switcher (Gallery and List Views)
+
+`SimulationViewSwitcher.tsx` (built on `StyledExclusiveToggleButtonGroup`) toggles `viewMode: 'grid' | 'list'` in `SimulationPanel`, defaulting to `'grid'`. `PaginatedSimulationCardGrid` (`SimulationCardGrid.tsx`) renders either:
+
+- **Gallery view (`SimulationCardGrid` + `SimulationCard/`)** — responsive card grid showing status chips, metadata chips, progress bars, timestamps, and button-group actions.
+- **List view (`SimulationList/`)** — structured, fixed-layout MUI table with collapsible per-row details:
+  - `SimulationListView.tsx` — table shell with `<colgroup>` widths, loading spinner, and empty state.
+  - `SimulationListRow.tsx` — main row reusing `SimulationCardHelpers` and `taskTotals()`, with a status-colored left border, determinate progress bar for active runs, and compact row actions.
+  - `SimulationListRowDetails.tsx` — collapsible detail panel showing **Identification** (full Job ID with clipboard copy), **Configuration** metadata, **Timing**, **Execution Summary** (primaries percentage and `jobTasksSummary.taskStates` chips), status message, and a conditional per-task **Tasks Breakdown** table (omitting empty `End` / `ETA` columns when not applicable).
+  - `SimulationListHelpers.ts` — formatting helpers for timestamps, durations, task ETA, numbers, and metadata labels.
 
 | Column | Source |
 |---|---|
-| Title | Simulation title from editor |
-| Status | Job state (color-coded badge) |
-| Engine | `shieldhit`, `fluka`, `geant4` |
-| Platform | `direct` or `batch` |
-| Started | Submission timestamp |
-| Actions | View results, re-run, delete |
+| Simulation | Simulation `title` (full width allocation, ellipsis with tooltip) |
+| Status | `jobState` (or `LOCAL` for local data) as a color-coded badge |
+| Primaries & Tasks | `taskTotals(status)` counts and determinate progress bar while running/merging |
+| Started | `startTime` (with `endTime` in tooltip) |
+| Duration | Computed `endTime - startTime` (or elapsed time while running) |
+| Actions | Primary status action (`Load Results` / `Go to Results` / `Cancel` / `Error Log`), `Input Files`, `Save to file`, `Load to editor`, and `Delete` / `Refresh` |
 
-The panel fetches data from `GET /user/simulations` with pagination.
+### Loading a Simulation Back to the Editor
+
+`SimulationCardHelpers.ts` (shared by both Gallery cards and List rows) passes an optional `goToEditor` callback into `LoaderService.loadFromJson(inputJson, onLoadSuccess)`, which forwards it to `LoadFileDialog`. Confirming **Clear and proceed** deserializes the project into `YaptideEditor` and navigates to the `editor` tab. `WrapperApp.tsx` checks `resultsSimulationData && resultsSimulationData.source !== 'onLoad'` before switching to `results`, preventing a cleared `resultsSimulationData` state from jumping to an empty Results view.
+
+The remote panel fetches pages from `GET /user/simulations` with pagination and ordering (`OrderBy`, `OrderType`).
